@@ -2,7 +2,10 @@
   "mcpServers": {
     "datalens": {
       "command": "node",
-      "args": ["vscode-extension/mcp-server/dist/index.js"]
+      "args": ["${workspaceFolder}/vscode-extension/mcp-server/dist/index.js"],
+      "env": {
+        "DOTENV_CONFIG_QUIET": "true"
+      }
     }
   }
 }
