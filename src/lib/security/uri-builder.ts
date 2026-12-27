@@ -11,6 +11,12 @@ export type StructuredConnectionFields = {
   sslMode?: SslModeOption;
   warehouse?: string;
   schema?: string;
+  role?: string;
+  socketPath?: string;
+  charset?: string;
+  connectTimeoutSec?: string | number;
+  allowPublicKeyRetrieval?: boolean;
+  extraParams?: string;
 };
 
 export function getDefaultPort(provider: SqlFormProvider): string {
@@ -49,6 +55,10 @@ export function buildDatabaseUri(fields: StructuredConnectionFields): string {
     if (fields.warehouse?.trim()) {
       params.set("warehouse", fields.warehouse.trim());
     }
+    if (fields.role?.trim()) {
+      params.set("role", fields.role.trim());
+    }
+    appendExtraParams(params, fields.extraParams);
     const query = params.toString();
     return `snowflake://${auth}${host}/${encodeURIComponent(database)}/${encodeURIComponent(schema)}${query ? `?${query}` : ""}`;
   }
@@ -62,14 +72,31 @@ export function buildDatabaseUri(fields: StructuredConnectionFields): string {
     if (sslMode === "disable") params.set("sslmode", "disable");
     else if (sslMode === "require") params.set("sslmode", "require");
     else if (sslMode === "verify-full") params.set("sslmode", "verify-full");
+    if (fields.schema?.trim()) params.set("options", `-c search_path=${fields.schema.trim()}`);
+    if (fields.socketPath?.trim()) params.set("host", fields.socketPath.trim());
+    if (fields.connectTimeoutSec) params.set("connect_timeout", String(fields.connectTimeoutSec).trim());
+    if (fields.charset?.trim()) params.set("client_encoding", fields.charset.trim());
   } else if (fields.provider === "mysql") {
     if (sslMode === "disable") params.set("ssl-mode", "DISABLED");
     else if (sslMode === "require" || sslMode === "verify-full") params.set("ssl-mode", "REQUIRED");
+    if (fields.socketPath?.trim()) params.set("socketPath", fields.socketPath.trim());
+    if (fields.connectTimeoutSec) params.set("connectTimeout", String(Number(fields.connectTimeoutSec) * 1000));
+    if (fields.charset?.trim()) params.set("charset", fields.charset.trim());
+    if (fields.allowPublicKeyRetrieval) params.set("allowPublicKeyRetrieval", "true");
   }
 
+  appendExtraParams(params, fields.extraParams);
   const query = params.toString();
   const scheme = fields.provider === "mysql" ? "mysql" : "postgresql";
   return `${scheme}://${auth}${hostWithPort}/${encodeURIComponent(database)}${query ? `?${query}` : ""}`;
+}
+
+function appendExtraParams(params: URLSearchParams, raw?: string) {
+  if (!raw?.trim()) return;
+  const extra = new URLSearchParams(raw.trim().replace(/^\?/, ""));
+  extra.forEach((value, key) => {
+    if (key.trim()) params.set(key.trim(), value);
+  });
 }
 
 /**
@@ -133,11 +160,16 @@ export function buildRedactedPreview(fields: StructuredConnectionFields): string
 
     const scheme = fields.provider === "mysql" ? "mysql" : "postgresql";
     const port = String(fields.port ?? "").trim() || getDefaultPort(fields.provider);
-    const sslSuffix =
-      fields.sslMode && fields.sslMode !== "auto"
-        ? `?${fields.provider === "mysql" ? "ssl-mode" : "sslmode"}=${fields.sslMode}`
-        : "";
-    return `${scheme}://${auth}${host}:${port}/${db}${sslSuffix}`;
+    const params = new URLSearchParams();
+    if (fields.sslMode && fields.sslMode !== "auto") {
+      params.set(fields.provider === "mysql" ? "ssl-mode" : "sslmode", fields.sslMode);
+    }
+    if (fields.socketPath?.trim()) params.set(fields.provider === "mysql" ? "socketPath" : "host", fields.socketPath.trim());
+    if (fields.allowPublicKeyRetrieval && fields.provider === "mysql") params.set("allowPublicKeyRetrieval", "true");
+    if (fields.charset?.trim()) params.set(fields.provider === "mysql" ? "charset" : "client_encoding", fields.charset.trim());
+    appendExtraParams(params, fields.extraParams);
+    const query = params.toString();
+    return `${scheme}://${auth}${host}:${port}/${db}${query ? `?${query}` : ""}`;
   } catch {
     return "";
   }
