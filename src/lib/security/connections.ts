@@ -61,7 +61,7 @@ export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeC
   try {
     const plain = decryptCredential(row.tableUri);
     redacted = redactUri(plain);
-    env = row.environment === "schema_only" ? "local" : classifyConnectionEnvironment(plain);
+    env = row.environment === "schema_only" || row.environment === "bridge" ? "local" : classifyConnectionEnvironment(plain);
   } catch {
     redacted = redactUri(row.tableUri);
   }

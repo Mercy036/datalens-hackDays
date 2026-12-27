@@ -387,3 +387,19 @@ export const docComments = pgTable("doc_comments", {
 }, (t) => [
   index("idx_doc_comments_conn").on(t.connectionId),
 ]);
+
+// Outbound HTTPS Local Bridge Pairing Sessions (zero DB password leaves user's machine)
+export const bridgeSessions = pgTable("bridge_sessions", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  tokenHash: text("token_hash").notNull().unique(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  connectionId: text("connection_id"),
+  connectionName: text("connection_name").notNull(),
+  dialect: text("dialect").notNull().default("mysql"),
+  status: text("status").notNull().default("waiting"),
+  lastHeartbeatAt: timestamp("last_heartbeat_at"),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_bridge_sessions_user").on(t.userId),
+]);
