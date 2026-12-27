@@ -88,6 +88,28 @@ function ToolActivityBadge({
   );
 }
 
+/**
+ * Replaces raw inline LaTeX arrows/operators emitted by LLMs (e.g. `$\rightarrow$`)
+ * with crisp Unicode characters so chat messages never show literal dollar-backslash markup.
+ */
+function normalizeMarkdownForChat(raw: string): string {
+  return raw
+    .replace(/\$\s*\\rightarrow\s*\$/g, "→")
+    .replace(/\$\s*\\to\s*\$/g, "→")
+    .replace(/\$\s*\\leftarrow\s*\$/g, "←")
+    .replace(/\$\s*\\leftrightarrow\s*\$/g, "↔")
+    .replace(/\$\s*\\Rightarrow\s*\$/g, "⇒")
+    .replace(/\$\s*\\Leftarrow\s*\$/g, "⇐")
+    .replace(/\$\s*\\Leftrightarrow\s*\$/g, "⇔")
+    .replace(/\$\s*\\ge(?:q)?\s*\$/g, "≥")
+    .replace(/\$\s*\\le(?:q)?\s*\$/g, "≤")
+    .replace(/\$\s*\\neq\s*\$/g, "≠")
+    .replace(/\$\s*\\times\s*\$/g, "×")
+    .replace(/\\rightarrow/g, "→")
+    .replace(/\\leftarrow/g, "←")
+    .replace(/\\leftrightarrow/g, "↔");
+}
+
 function CodeBlock({
   className,
   children,
@@ -107,7 +129,7 @@ function CodeBlock({
 
   if (!className) {
     return (
-      <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-[0.85em]">
+      <code className="px-1.5 py-[1px] rounded-md bg-secondary/80 border border-border/60 font-mono text-[12px] text-foreground/95 break-words">
         {children}
       </code>
     );
@@ -352,10 +374,10 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
                 )}
 
                 <div
-                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                  className={`rounded-2xl text-[13.5px] leading-relaxed ${
                     isUser
-                      ? "bg-primary text-primary-foreground rounded-tr-none"
-                      : "bg-muted/40 border border-border text-foreground rounded-tl-none"
+                      ? "max-w-[80%] bg-primary text-primary-foreground rounded-tr-sm px-4 py-2.5"
+                      : "max-w-[94%] w-full bg-card/90 border border-border/70 text-foreground rounded-tl-sm px-5 py-4 shadow-sm"
                   }`}
                 >
                   {msg.parts?.map((part, idx) => {
@@ -366,10 +388,101 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
                           {part.text}
                         </p>
                       ) : (
-                        <div key={idx} className="prose prose-sm dark:prose-invert max-w-none">
+                        <div key={idx} className="space-y-3 min-w-0">
                           <ReactMarkdown
                             remarkPlugins={[remarkGfm]}
                             components={{
+                              h1: ({ children }) => (
+                                <h1 className="text-base font-semibold tracking-tight text-foreground mt-4 first:mt-0 pb-1.5 border-b border-border/60">
+                                  {children}
+                                </h1>
+                              ),
+                              h2: ({ children }) => (
+                                <h2 className="text-[15px] font-semibold tracking-tight text-foreground mt-4 first:mt-0 pb-1 border-b border-border/50">
+                                  {children}
+                                </h2>
+                              ),
+                              h3: ({ children }) => (
+                                <h3 className="text-[13.5px] font-semibold text-foreground mt-3.5 first:mt-0">
+                                  {children}
+                                </h3>
+                              ),
+                              h4: ({ children }) => (
+                                <h4 className="text-[13px] font-semibold text-foreground/90 mt-3 first:mt-0">
+                                  {children}
+                                </h4>
+                              ),
+                              p: ({ children }) => (
+                                <p className="text-[13.5px] leading-[1.65] text-foreground/90 my-1.5 first:mt-0 last:mb-0">
+                                  {children}
+                                </p>
+                              ),
+                              ul: ({ children }) => (
+                                <ul className="list-disc pl-5 space-y-1.5 my-2 text-[13.5px] leading-[1.6] text-foreground/90 marker:text-muted-foreground">
+                                  {children}
+                                </ul>
+                              ),
+                              ol: ({ children }) => (
+                                <ol className="list-decimal pl-5 space-y-2.5 my-2.5 text-[13.5px] leading-[1.6] text-foreground/90 marker:text-muted-foreground marker:font-medium">
+                                  {children}
+                                </ol>
+                              ),
+                              li: ({ children }) => (
+                                <li className="pl-0.5 space-y-1">{children}</li>
+                              ),
+                              strong: ({ children }) => (
+                                <strong className="font-semibold text-foreground">{children}</strong>
+                              ),
+                              blockquote: ({ children }) => (
+                                <blockquote className="border-l-2 border-primary/50 pl-3.5 py-1 my-2.5 bg-muted/30 rounded-r-lg text-muted-foreground italic text-[13px]">
+                                  {children}
+                                </blockquote>
+                              ),
+                              hr: () => (
+                                <hr className="border-border/60 my-4" />
+                              ),
+                              a: ({ href, children }) => (
+                                <a
+                                  href={href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-primary underline underline-offset-2 hover:opacity-80"
+                                >
+                                  {children}
+                                </a>
+                              ),
+                              table: ({ children }) => (
+                                <div className="my-3 w-full overflow-x-auto rounded-xl border border-border/70 bg-background/60">
+                                  <table className="w-full text-left border-collapse text-xs">
+                                    {children}
+                                  </table>
+                                </div>
+                              ),
+                              thead: ({ children }) => (
+                                <thead className="bg-muted/70 border-b border-border/70">
+                                  {children}
+                                </thead>
+                              ),
+                              tbody: ({ children }) => (
+                                <tbody className="divide-y divide-border/50">
+                                  {children}
+                                </tbody>
+                              ),
+                              tr: ({ children }) => (
+                                <tr className="hover:bg-muted/30 transition-colors">
+                                  {children}
+                                </tr>
+                              ),
+                              th: ({ children }) => (
+                                <th className="px-3.5 py-2.5 font-semibold text-foreground whitespace-nowrap text-[11px] uppercase tracking-wider">
+                                  {children}
+                                </th>
+                              ),
+                              td: ({ children }) => (
+                                <td className="px-3.5 py-2.5 text-foreground/90 align-top whitespace-nowrap">
+                                  {children}
+                                </td>
+                              ),
                               code: ({ className, children }) => (
                                 <CodeBlock className={className} connectionId={connectionId}>
                                   {children}
@@ -377,7 +490,7 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
                               ),
                             }}
                           >
-                            {part.text}
+                            {normalizeMarkdownForChat(part.text)}
                           </ReactMarkdown>
                         </div>
                       );

@@ -34,5 +34,8 @@ HOW TO WORK:
    - Use \`save_glossary_term\` when the user explicitly teaches you a business definition.
 2. Always cite exact \`schema.table\` and \`column\` names.
 3. Distinguish **verified database facts** (types, PK/FK, constraints, indexes) from **AI-inferred descriptions** or **user-confirmed definitions**.
-4. Keep responses concise, structured with clean Markdown, and directly helpful for follow-up questions.`;
+4. Formatting rules:
+   - Keep responses concise, scannable, and structured with clean Markdown headings, bullet lists, and compact tables.
+   - **Never** use LaTeX math syntax (e.g. do NOT write \`$\\rightarrow$\`, \`$\\le$\`, or \`$...$\`). Always use plain Unicode characters (\`→\`, \`←\`, \`↔\`, \`≤\`, \`≥\`, \`≠\`).
+   - Keep table headers short (e.g. \`Source\`, \`FK Column\`, \`Target\`, \`Target Column\`, \`Type\`) so tables stay crisp and readable.`;
 }
