@@ -27,6 +27,7 @@ import {
   RotateCcw,
   Server,
   ShieldCheck,
+  Terminal,
   Upload,
   User,
 } from "lucide-react";
@@ -58,7 +59,7 @@ import {
 } from "@/src/lib/security/uri-builder";
 import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
-type InputMode = "credentials" | "uri" | "schema";
+type InputMode = "credentials" | "uri" | "bridge" | "schema";
 
 function detectEnvironmentClient(uriOrHost: string): "local" | "cloud" | null {
   const trimmed = uriOrHost.trim();
@@ -109,12 +110,81 @@ export default function ConnectPage() {
   const [schemaFileName, setSchemaFileName] = useState<string | null>(null);
   const [isDeployedHost, setIsDeployedHost] = useState(false);
 
+  // Outbound HTTPS Local Bridge state (password stays 100% on user's machine)
+  const [bridgeLocalUri, setBridgeLocalUri] = useState("mysql://root:root@127.0.0.1:3306/dmrc_test");
+  const [bridgeSessionId, setBridgeSessionId] = useState<string | null>(null);
+  const [bridgeToken, setBridgeToken] = useState<string | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<"idle" | "creating" | "waiting" | "synced" | "expired">("idle");
+  const [bridgeOrigin, setBridgeOrigin] = useState("");
+  const [bridgeCopied, setBridgeCopied] = useState<"win" | "unix" | null>(null);
+
   useEffect(() => {
     if (typeof window !== "undefined") {
       const h = window.location.hostname;
       setIsDeployedHost(h !== "localhost" && h !== "127.0.0.1" && !h.endsWith(".local"));
+      setBridgeOrigin(window.location.origin);
     }
   }, []);
+
+  // Poll bridge pairing session while waiting for the laptop agent to sync
+  useEffect(() => {
+    if (!bridgeSessionId || bridgeStatus !== "waiting") return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/bridge/session?sessionId=${encodeURIComponent(bridgeSessionId)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.status === "synced" && data.connectionId) {
+          setBridgeStatus("synced");
+          clearInterval(timer);
+          try {
+            localStorage.setItem("last_connection_id", data.connectionId);
+            window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+          } catch {
+            // ignore
+          }
+          router.push(`/dashboard/intelligence/${encodeURIComponent(data.connectionId)}`);
+        } else if (data.status === "expired") {
+          setBridgeStatus("expired");
+          clearInterval(timer);
+        }
+      } catch {
+        // retry on next tick
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [bridgeSessionId, bridgeStatus, router]);
+
+  const handleStartBridgeSession = async () => {
+    if (!session?.user?.id) {
+      setError("Please sign in first to generate a pairing command.");
+      return;
+    }
+    setBridgeStatus("creating");
+    setError(null);
+    try {
+      const res = await fetch("/api/bridge/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: connName.trim() || `${activeMeta.name} Local Bridge`,
+          dialect: selectedDB === "postgresql" ? "postgres" : "mysql",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.token) {
+        setError(data.error || "Could not create bridge pairing session.");
+        setBridgeStatus("idle");
+        return;
+      }
+      setBridgeSessionId(data.sessionId);
+      setBridgeToken(data.token);
+      setBridgeStatus("waiting");
+    } catch {
+      setError("Failed to create bridge session.");
+      setBridgeStatus("idle");
+    }
+  };
 
   // Options
   const [autoEnrichAi, setAutoEnrichAi] = useState(true);
@@ -506,8 +576,8 @@ export default function ConnectPage() {
         </div>
 
         {/* Input Mode Switch */}
-        <div className="grid grid-cols-3 p-1 rounded-xl bg-muted/60 border border-border gap-1">
-          <ActionTooltip label="Enter host, port, database, username, and password separately (auto-encodes special characters)">
+        <div className="grid grid-cols-2 sm:grid-cols-4 p-1 rounded-xl bg-muted/60 border border-border gap-1">
+          <ActionTooltip label="Enter host, port, database, username, and password separately">
             <button
               type="button"
               onClick={() => handleSwitchMode("credentials")}
@@ -520,7 +590,7 @@ export default function ConnectPage() {
               <KeyRound className="w-3.5 h-3.5" /> Credentials
             </button>
           </ActionTooltip>
-          <ActionTooltip label="Paste a full postgresql://, mysql://, or snowflake:// URI directly">
+          <ActionTooltip label="Paste a full postgresql://, mysql://, or snowflake:// URI">
             <button
               type="button"
               onClick={() => handleSwitchMode("uri")}
@@ -533,7 +603,26 @@ export default function ConnectPage() {
               <Link2 className="w-3.5 h-3.5" /> Paste URI
             </button>
           </ActionTooltip>
-          <ActionTooltip label="Zero tunnels & zero passwords! Upload a .sql schema dump (mysqldump --no-data or pg_dump --schema-only) for instant AI docs, ER & chat on any local DB.">
+          <ActionTooltip label="Connect your live local 127.0.0.1 DB directly from your laptop — no .sql upload, no ngrok, and password stays local!">
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode("bridge");
+                setError(null);
+                if (selectedDB === "postgresql" && bridgeLocalUri.startsWith("mysql://")) {
+                  setBridgeLocalUri("postgresql://postgres:password@127.0.0.1:5432/mydb");
+                }
+              }}
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                inputMode === "bridge"
+                  ? "bg-background shadow-sm text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5" /> Local Bridge
+            </button>
+          </ActionTooltip>
+          <ActionTooltip label="Upload a .sql schema dump (zero network required)">
             <button
               type="button"
               onClick={() => {
@@ -552,17 +641,17 @@ export default function ConnectPage() {
         </div>
 
         {/* Helpful automatic callout when user enters localhost/127.0.0.1 on a cloud deployment */}
-        {isDeployedHost && detectedEnv === "local" && inputMode !== "schema" && (
+        {isDeployedHost && detectedEnv === "local" && inputMode !== "schema" && inputMode !== "bridge" && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5 text-xs">
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-semibold text-foreground">
-                  Using a local database on the deployed site?
+                  Connecting a local database on the deployed site?
                 </p>
                 <p className="text-muted-foreground leading-relaxed">
-                  Cloud servers cannot reach your PC&apos;s <code className="font-mono text-[11px] bg-background/70 px-1 rounded">127.0.0.1</code> directly.
-                  Skip tunnels &amp; passwords completely by uploading your <code className="font-mono text-[11px] bg-background/70 px-1 rounded">.sql</code> schema instead — works instantly for Data Dictionary, ER, Quality, and AI Chat.
+                  Cloud servers cannot reach <code className="font-mono text-[11px] bg-background/70 px-1 rounded">127.0.0.1</code> directly.
+                  Use <strong>Local Bridge</strong> to connect live in one command — no <code className="font-mono text-[11px]">.sql</code> upload, no ngrok, and your DB password never leaves your machine.
                 </p>
               </div>
             </div>
@@ -572,11 +661,13 @@ export default function ConnectPage() {
                 size="sm"
                 className="h-7 text-xs rounded-lg gap-1.5"
                 onClick={() => {
-                  setInputMode("schema");
+                  const candidate = inputMode === "uri" ? connString.trim() : "";
+                  if (candidate) setBridgeLocalUri(candidate);
+                  setInputMode("bridge");
                   setError(null);
                 }}
               >
-                <Upload className="w-3 h-3" /> Switch to Upload .sql Schema
+                <Terminal className="w-3 h-3" /> Use Local Bridge (1 Command)
               </Button>
               <Button
                 type="button"
@@ -584,21 +675,119 @@ export default function ConnectPage() {
                 size="sm"
                 className="h-7 text-xs rounded-lg gap-1.5"
                 onClick={() => {
-                  const cmd =
-                    selectedDB === "mysql"
-                      ? `mysqldump --no-data -u ${username || "root"} -p ${database || "your_db"} > schema.sql`
-                      : `pg_dump --schema-only "postgresql://${username || "postgres"}@localhost:5432/${database || "your_db"}" > schema.sql`;
-                  navigator.clipboard.writeText(cmd);
+                  setInputMode("schema");
+                  setError(null);
                 }}
               >
-                <Copy className="w-3 h-3" /> Copy Export Command
+                <Upload className="w-3 h-3" /> Or Upload .sql
               </Button>
             </div>
           </div>
         )}
 
-        {/* Credentials Form */}
-        {inputMode === "schema" ? (
+        {/* Local Bridge Tab (live outbound HTTPS sync from user's laptop) */}
+        {inputMode === "bridge" ? (
+          <div className="space-y-4 p-5 rounded-xl border bg-card/60">
+            <div>
+              <p className="text-sm font-semibold">Live Local Bridge (No .sql Upload · No Ngrok)</p>
+              <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                Runs a lightweight script locally on your laptop, reads <strong>metadata only</strong> (zero raw rows), and pushes it securely over HTTPS. Your DB password stays 100% on your computer.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                Your Local Database URI <span className="font-normal">(used only to pre-fill the command below — never sent to server)</span>
+              </label>
+              <Input
+                value={bridgeLocalUri}
+                onChange={(e) => setBridgeLocalUri(e.target.value)}
+                placeholder="mysql://root:root@127.0.0.1:3306/dmrc_test"
+                className="h-10 font-mono text-xs"
+              />
+            </div>
+
+            {!bridgeToken ? (
+              <Button
+                type="button"
+                className="w-full h-10 gap-2"
+                disabled={!session?.user?.id || bridgeStatus === "creating"}
+                onClick={handleStartBridgeSession}
+              >
+                {bridgeStatus === "creating" ? (
+                  <><Loader2 className="w-4 h-4 animate-spin" /> Generating Pairing Token…</>
+                ) : (
+                  <><Terminal className="w-4 h-4" /> Generate 1-Line Bridge Command</>
+                )}
+              </Button>
+            ) : (
+              <div className="space-y-3">
+                {/* Windows PowerShell */}
+                <div className="rounded-lg border border-border/70 bg-background/80 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-muted-foreground">Windows (PowerShell)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cmd = `Invoke-WebRequest "${bridgeOrigin}/api/bridge/script" -OutFile "$env:TEMP\\datalens-bridge.mjs"; node "$env:TEMP\\datalens-bridge.mjs" --url "${bridgeOrigin}" --token "${bridgeToken}" --db "${bridgeLocalUri.trim()}"`;
+                        navigator.clipboard.writeText(cmd);
+                        setBridgeCopied("win");
+                        setTimeout(() => setBridgeCopied(null), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      <Copy className="w-3 h-3" /> {bridgeCopied === "win" ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all text-foreground/90">
+                    {`Invoke-WebRequest "${bridgeOrigin}/api/bridge/script" -OutFile "$env:TEMP\\datalens-bridge.mjs"; node "$env:TEMP\\datalens-bridge.mjs" --url "${bridgeOrigin}" --token "${bridgeToken}" --db "${bridgeLocalUri.trim()}"`}
+                  </pre>
+                </div>
+
+                {/* macOS / Linux */}
+                <div className="rounded-lg border border-border/70 bg-background/80 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-muted-foreground">macOS / Linux (Terminal)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cmd = `curl -sSL "${bridgeOrigin}/api/bridge/script" -o /tmp/datalens-bridge.mjs && node /tmp/datalens-bridge.mjs --url "${bridgeOrigin}" --token "${bridgeToken}" --db "${bridgeLocalUri.trim()}"`;
+                        navigator.clipboard.writeText(cmd);
+                        setBridgeCopied("unix");
+                        setTimeout(() => setBridgeCopied(null), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                    >
+                      <Copy className="w-3 h-3" /> {bridgeCopied === "unix" ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all text-foreground/90">
+                    {`curl -sSL "${bridgeOrigin}/api/bridge/script" -o /tmp/datalens-bridge.mjs && node /tmp/datalens-bridge.mjs --url "${bridgeOrigin}" --token "${bridgeToken}" --db "${bridgeLocalUri.trim()}"`}
+                  </pre>
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs">
+                  <span className="inline-flex items-center gap-2 text-emerald-600 dark:text-emerald-400 font-medium">
+                    {bridgeStatus === "synced" ? (
+                      <><CheckCircle2 className="w-4 h-4" /> Synced! Opening workspace…</>
+                    ) : bridgeStatus === "expired" ? (
+                      <><AlertTriangle className="w-4 h-4 text-amber-500" /> Pairing token expired — generate a new one.</>
+                    ) : (
+                      <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Waiting for command to run on your machine…</>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleStartBridgeSession}
+                    className="text-[11px] text-muted-foreground hover:text-foreground underline"
+                  >
+                    New token
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : inputMode === "schema" ? (
           <div className="space-y-4 p-5 rounded-xl border bg-card/60">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1057,6 +1246,7 @@ export default function ConnectPage() {
           </div>
         )}
 
+        {inputMode !== "bridge" && (
         <ActionTooltip
           label="Validates connection, scans metadata only (zero rows), stores encrypted credentials, builds graph & quality report, and optionally enriches AI docs."
         >
@@ -1077,6 +1267,7 @@ export default function ConnectPage() {
             )}
           </Button>
         </ActionTooltip>
+        )}
         {!session && (
           <p className="text-xs text-center text-destructive">
             You must be signed in to save connections.
