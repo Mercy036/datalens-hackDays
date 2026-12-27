@@ -12,6 +12,7 @@ import {
 import { classifyConnectionEnvironment, type ConnectionEnvironment } from "@/src/lib/security/network";
 import { getCurrentSessionUserId } from "@/src/lib/security/connections";
 import { detectDialect, scanDatabase } from "@/src/lib/intelligence/scanner";
+import { parseSqlDdlToSnapshot } from "@/src/lib/intelligence/ddl-parser";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
 import { indexKnowledgeForConnection } from "@/src/lib/intelligence/retrieval";
@@ -203,8 +204,12 @@ export async function connectAndInitializeDatabase(
     includePolymorphic: false,
   });
   if (!scanRes.success) {
-    steps.push({ step: "scan", status: "error", detail: scanRes.error });
-    return { success: false, error: scanRes.error, steps };
+    const friendlyError =
+      environment === "local" && /ECONNREFUSED|ETIMEDOUT|ENOTFOUND/i.test(scanRes.error)
+        ? `${scanRes.error} — Cloud deployments cannot reach your laptop's localhost/127.0.0.1 directly. Switch to "Upload .sql Schema" (zero tunnels, zero passwords), run DataLens locally, or use a cloud/tunneled database URL.`
+        : scanRes.error;
+    steps.push({ step: "scan", status: "error", detail: friendlyError });
+    return { success: false, error: friendlyError, steps };
   }
   const snapshot = scanRes.snapshot;
   steps.push({
@@ -453,6 +458,127 @@ export async function connectAndInitializeDatabase(
     dialect,
     alreadyExists,
     usingCustomNeo4j: Boolean(customNeo4j),
+    steps,
+  };
+}
+
+/**
+ * Zero-tunnel, zero-credential onboarding from an uploaded SQL schema dump
+ * (`mysqldump --no-data`, `pg_dump --schema-only`, or CREATE TABLE script).
+ * Works seamlessly on Vercel/cloud deployments for ANY local database!
+ */
+export async function connectFromSqlSchemaAction(input: {
+  name: string;
+  ddl: string;
+  dialect?: "postgres" | "mysql" | "snowflake";
+  autoEnrichAi?: boolean;
+}): Promise<ConnectDatabaseResult> {
+  const steps: OnboardingStepStatus[] = [];
+  const userId = await getCurrentSessionUserId();
+  if (!userId) {
+    return { success: false, error: "Please sign in to upload a schema.", steps };
+  }
+
+  const trimmedDdl = input.ddl?.trim();
+  if (!trimmedDdl) {
+    return { success: false, error: "SQL schema content is empty.", steps };
+  }
+
+  const connectionId = crypto.randomUUID();
+  const dbName = input.name.trim() || "Uploaded Schema";
+  const snapshot = parseSqlDdlToSnapshot(trimmedDdl, {
+    connectionId,
+    databaseName: dbName,
+    dialect: input.dialect,
+  });
+
+  if (snapshot.tables.length === 0) {
+    const msg = "No CREATE TABLE statements were found in the uploaded SQL. Use `mysqldump --no-data` or `pg_dump --schema-only`.";
+    steps.push({ step: "scan", status: "error", detail: msg });
+    return { success: false, error: msg, steps };
+  }
+
+  steps.push({
+    step: "scan",
+    status: "ok",
+    detail: `Parsed ${snapshot.stats.tableCount} table(s), ${snapshot.stats.columnCount} column(s), ${snapshot.stats.relationshipCount} FK link(s) from SQL DDL (no credentials, zero rows).`,
+  });
+
+  const provider = snapshot.dialect === "postgres" ? "postgresql" : snapshot.dialect;
+  const placeholderUri = `schema-upload://${provider}/${encodeURIComponent(dbName.toLowerCase().replace(/\s+/g, "_"))}`;
+
+  await db.insert(connections).values({
+    id: connectionId,
+    userId,
+    name: dbName,
+    provider,
+    environment: "schema_only",
+    tableUri: encryptCredential(placeholderUri),
+    uriFingerprint: fingerprintCredential(snapshot.snapshotHash),
+    description: "Offline schema snapshot uploaded directly (no live DB credentials stored).",
+  });
+  steps.push({
+    step: "vault",
+    status: "ok",
+    detail: "Registered schema-only workspace (zero database credentials stored).",
+  });
+
+  const persistRes = await persistCanonicalSnapshot(connectionId, snapshot);
+  steps.push({
+    step: "persist",
+    status: "ok",
+    detail: `Saved canonical snapshot v${persistRes.version}.`,
+  });
+
+  if (input.autoEnrichAi !== false) {
+    try {
+      const dictRes = await generateDictionaryForConnection(connectionId);
+      steps.push({
+        step: "dictionary",
+        status: dictRes.success ? "ok" : "warning",
+        detail: dictRes.success
+          ? `Documented ${dictRes.generatedCount} table(s) (zero row data sent to AI).`
+          : `Dictionary skipped: ${dictRes.error}`,
+      });
+    } catch (err: unknown) {
+      steps.push({
+        step: "dictionary",
+        status: "warning",
+        detail: `Dictionary skipped: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+
+    try {
+      const idxRes = await indexKnowledgeForConnection(connectionId);
+      steps.push({
+        step: "index",
+        status: idxRes.success ? "ok" : "warning",
+        detail: idxRes.success
+          ? `Indexed ${idxRes.indexedCount} metadata documents for Hybrid RAG Chat.`
+          : `Vector indexing skipped: ${idxRes.error}`,
+      });
+    } catch (err: unknown) {
+      steps.push({
+        step: "index",
+        status: "warning",
+        detail: `Vector indexing skipped: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  } else {
+    steps.push({ step: "dictionary", status: "skipped", detail: "Skipped by user preference." });
+    steps.push({ step: "index", status: "skipped", detail: "Skipped by user preference." });
+  }
+
+  revalidatePath("/dashboard");
+  revalidatePath(`/dashboard/tables/${connectionId}`);
+
+  return {
+    success: true,
+    connectionId,
+    environment: "local",
+    dialect: snapshot.dialect,
+    alreadyExists: false,
+    usingCustomNeo4j: false,
     steps,
   };
 }

@@ -69,4 +69,26 @@ describe("Structured SQL URI Builder", () => {
     assert.ok(preview.includes("••••••••"));
     assert.ok(preview.includes("localhost:5432/appdb"));
   });
+
+  it("includes local MySQL advanced auth params (allowPublicKeyRetrieval, socketPath, charset, timeout)", () => {
+    const uri = buildDatabaseUri({
+      provider: "mysql",
+      host: "127.0.0.1",
+      port: "3306",
+      database: "dmrc_test",
+      username: "root",
+      password: "",
+      socketPath: "/var/run/mysqld/mysqld.sock",
+      charset: "utf8mb4",
+      connectTimeoutSec: 15,
+      allowPublicKeyRetrieval: true,
+      extraParams: "timezone=Z",
+    });
+    assert.ok(uri.startsWith("mysql://root@127.0.0.1:3306/dmrc_test?"));
+    assert.ok(uri.includes("allowPublicKeyRetrieval=true"));
+    assert.ok(uri.includes("socketPath="));
+    assert.ok(uri.includes("charset=utf8mb4"));
+    assert.ok(uri.includes("connectTimeout=15000"));
+    assert.ok(uri.includes("timezone=Z"));
+  });
 });

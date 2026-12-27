@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Card } from "../../components/ui/card";
@@ -12,9 +12,11 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Database,
   Eye,
   EyeOff,
+  FileCode2,
   KeyRound,
   Laptop,
   Link2,
@@ -25,6 +27,7 @@ import {
   RotateCcw,
   Server,
   ShieldCheck,
+  Upload,
   User,
 } from "lucide-react";
 import { SiPostgresql, SiMysql, SiSnowflake } from "react-icons/si";
@@ -33,6 +36,7 @@ import { authClient } from "@/src/components/landing/auth";
 import {
   checkExistingConnectionAction,
   connectAndInitializeDatabase,
+  connectFromSqlSchemaAction,
   type ExistingConnectionSummary,
   type OnboardingStepStatus,
 } from "@/src/actions/onboarding";
@@ -54,7 +58,7 @@ import {
 } from "@/src/lib/security/uri-builder";
 import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
-type InputMode = "credentials" | "uri";
+type InputMode = "credentials" | "uri" | "schema";
 
 function detectEnvironmentClient(uriOrHost: string): "local" | "cloud" | null {
   const trimmed = uriOrHost.trim();
@@ -88,8 +92,29 @@ export default function ConnectPage() {
   const [warehouse, setWarehouse] = useState("");
   const [sfSchema, setSfSchema] = useState("PUBLIC");
 
+  // Advanced local & auth credential fields
+  const [showAdvancedAuth, setShowAdvancedAuth] = useState(false);
+  const [sfRole, setSfRole] = useState("");
+  const [socketPath, setSocketPath] = useState("");
+  const [charset, setCharset] = useState("");
+  const [connectTimeoutSec, setConnectTimeoutSec] = useState("");
+  const [allowPublicKeyRetrieval, setAllowPublicKeyRetrieval] = useState(false);
+  const [extraParams, setExtraParams] = useState("");
+
   // Direct URI field
   const [connString, setConnString] = useState("");
+
+  // Offline / Zero-Tunnel SQL Schema Upload field
+  const [schemaSql, setSchemaSql] = useState("");
+  const [schemaFileName, setSchemaFileName] = useState<string | null>(null);
+  const [isDeployedHost, setIsDeployedHost] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const h = window.location.hostname;
+      setIsDeployedHost(h !== "localhost" && h !== "127.0.0.1" && !h.endsWith(".local"));
+    }
+  }, []);
 
   // Options
   const [autoEnrichAi, setAutoEnrichAi] = useState(true);
@@ -129,8 +154,14 @@ export default function ConnectPage() {
       sslMode,
       warehouse,
       schema: sfSchema,
+      role: sfRole,
+      socketPath,
+      charset,
+      connectTimeoutSec,
+      allowPublicKeyRetrieval,
+      extraParams,
     });
-  }, [inputMode, selectedDB, host, port, database, username, password, sslMode, warehouse, sfSchema]);
+  }, [inputMode, selectedDB, host, port, database, username, password, sslMode, warehouse, sfSchema, sfRole, socketPath, charset, connectTimeoutSec, allowPublicKeyRetrieval, extraParams]);
 
   const databases: Array<{
     id: SqlFormProvider;
@@ -227,9 +258,11 @@ export default function ConnectPage() {
   const canSubmit =
     Boolean(session?.user?.id) &&
     !isConnecting &&
-    (inputMode === "uri"
-      ? Boolean(connString.trim())
-      : Boolean(host.trim() && database.trim() && username.trim()));
+    (inputMode === "schema"
+      ? Boolean(schemaSql.trim())
+      : inputMode === "uri"
+        ? Boolean(connString.trim())
+        : Boolean(host.trim() && database.trim() && username.trim()));
 
   const runConnectPipeline = async (
     finalUri: string,
@@ -295,6 +328,51 @@ export default function ConnectPage() {
       return;
     }
 
+    // Zero-tunnel SQL Schema Upload flow (works on Vercel for any local DB!)
+    if (inputMode === "schema") {
+      setIsConnecting(true);
+      setError(null);
+      setSteps([]);
+      setConnectedId(null);
+      try {
+        const res = await connectFromSqlSchemaAction({
+          name:
+            connName.trim() ||
+            schemaFileName?.replace(/\.(sql|ddl|txt)$/i, "") ||
+            `${activeMeta.name} Schema`,
+          ddl: schemaSql,
+          dialect:
+            selectedDB === "postgresql"
+              ? "postgres"
+              : selectedDB === "mysql"
+                ? "mysql"
+                : "snowflake",
+          autoEnrichAi,
+        });
+        setSteps(res.steps);
+        if (!res.success) {
+          setError(res.error);
+          setIsConnecting(false);
+          return;
+        }
+        try {
+          localStorage.setItem("last_connection_id", res.connectionId);
+          window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+        } catch {
+          // ignore
+        }
+        setConnectedId(res.connectionId);
+        setIsConnecting(false);
+        if (!res.steps.some((s) => s.status === "warning")) {
+          router.push(`/dashboard/intelligence/${encodeURIComponent(res.connectionId)}`);
+        }
+      } catch {
+        setError("Failed to parse and save the SQL schema.");
+        setIsConnecting(false);
+      }
+      return;
+    }
+
     let finalUri = connString.trim();
     if (inputMode === "credentials") {
       try {
@@ -308,6 +386,12 @@ export default function ConnectPage() {
           sslMode,
           warehouse,
           schema: sfSchema,
+          role: sfRole,
+          socketPath,
+          charset,
+          connectTimeoutSec,
+          allowPublicKeyRetrieval,
+          extraParams,
         });
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Invalid connection details.");
@@ -422,37 +506,145 @@ export default function ConnectPage() {
         </div>
 
         {/* Input Mode Switch */}
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-muted/60 border border-border">
+        <div className="grid grid-cols-3 p-1 rounded-xl bg-muted/60 border border-border gap-1">
           <ActionTooltip label="Enter host, port, database, username, and password separately (auto-encodes special characters)">
             <button
               type="button"
               onClick={() => handleSwitchMode("credentials")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
                 inputMode === "credentials"
                   ? "bg-background shadow-sm text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5" /> Host &amp; Credentials
+              <KeyRound className="w-3.5 h-3.5" /> Credentials
             </button>
           </ActionTooltip>
           <ActionTooltip label="Paste a full postgresql://, mysql://, or snowflake:// URI directly">
             <button
               type="button"
               onClick={() => handleSwitchMode("uri")}
-              className={`flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
                 inputMode === "uri"
                   ? "bg-background shadow-sm text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Link2 className="w-3.5 h-3.5" /> Paste Connection URI
+              <Link2 className="w-3.5 h-3.5" /> Paste URI
+            </button>
+          </ActionTooltip>
+          <ActionTooltip label="Zero tunnels & zero passwords! Upload a .sql schema dump (mysqldump --no-data or pg_dump --schema-only) for instant AI docs, ER & chat on any local DB.">
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode("schema");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                inputMode === "schema"
+                  ? "bg-background shadow-sm text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
             </button>
           </ActionTooltip>
         </div>
 
+        {/* Helpful automatic callout when user enters localhost/127.0.0.1 on a cloud deployment */}
+        {isDeployedHost && detectedEnv === "local" && inputMode !== "schema" && (
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 space-y-2.5 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold text-foreground">
+                  Using a local database on the deployed site?
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  Cloud servers cannot reach your PC&apos;s <code className="font-mono text-[11px] bg-background/70 px-1 rounded">127.0.0.1</code> directly.
+                  Skip tunnels &amp; passwords completely by uploading your <code className="font-mono text-[11px] bg-background/70 px-1 rounded">.sql</code> schema instead — works instantly for Data Dictionary, ER, Quality, and AI Chat.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pl-6">
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 text-xs rounded-lg gap-1.5"
+                onClick={() => {
+                  setInputMode("schema");
+                  setError(null);
+                }}
+              >
+                <Upload className="w-3 h-3" /> Switch to Upload .sql Schema
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs rounded-lg gap-1.5"
+                onClick={() => {
+                  const cmd =
+                    selectedDB === "mysql"
+                      ? `mysqldump --no-data -u ${username || "root"} -p ${database || "your_db"} > schema.sql`
+                      : `pg_dump --schema-only "postgresql://${username || "postgres"}@localhost:5432/${database || "your_db"}" > schema.sql`;
+                  navigator.clipboard.writeText(cmd);
+                }}
+              >
+                <Copy className="w-3 h-3" /> Copy Export Command
+              </Button>
+            </div>
+          </div>
+        )}
+
         {/* Credentials Form */}
-        {inputMode === "credentials" ? (
+        {inputMode === "schema" ? (
+          <div className="space-y-4 p-5 rounded-xl border bg-card/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold">Upload SQL Schema (No Password · No Tunnel)</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Export structure only — zero row data ever leaves your computer.
+                </p>
+              </div>
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-secondary text-xs font-medium transition-colors">
+                <Upload className="w-3.5 h-3.5" />
+                {schemaFileName ? schemaFileName : "Choose .sql file"}
+                <input
+                  type="file"
+                  accept=".sql,.ddl,.txt"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setSchemaFileName(file.name);
+                    setSchemaSql(await file.text());
+                    if (!connName.trim()) {
+                      setConnName(file.name.replace(/\.(sql|ddl|txt)$/i, ""));
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <textarea
+              value={schemaSql}
+              onChange={(e) => setSchemaSql(e.target.value)}
+              rows={8}
+              spellCheck={false}
+              placeholder={
+                selectedDB === "mysql"
+                  ? "Paste mysqldump --no-data output or CREATE TABLE statements here..."
+                  : "Paste pg_dump --schema-only output or CREATE TABLE statements here..."
+              }
+              className="w-full rounded-lg border border-border bg-background/90 p-3 font-mono text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            <p className="text-[11px] font-mono text-muted-foreground bg-muted/50 rounded-lg px-3 py-2">
+              {selectedDB === "mysql"
+                ? `mysqldump --no-data -u root -p ${database || "dmrc_test"} > schema.sql`
+                : `pg_dump --schema-only -d ${database || "mydb"} > schema.sql`}
+            </p>
+          </div>
+        ) : inputMode === "credentials" ? (
           <div className="space-y-4 p-5 rounded-xl border bg-card/60">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 space-y-1.5">
@@ -561,7 +753,7 @@ export default function ConnectPage() {
                   <Input
                     type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
-                    placeholder="e.g. s3cr3t@P#ss! (special chars OK)"
+                    placeholder="Password (leave blank if none)"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="h-10 font-mono text-xs pr-10"
@@ -578,6 +770,110 @@ export default function ConnectPage() {
                   </ActionTooltip>
                 </div>
               </div>
+            </div>
+
+            {/* Expandable Advanced Local & Auth Options */}
+            <div className="border border-border/60 rounded-lg overflow-hidden bg-background/40">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedAuth((v) => !v)}
+                className="w-full flex items-center justify-between px-3 py-2 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
+              >
+                <span>Advanced auth &amp; local options (schema, socket, timeout, MySQL key retrieval)</span>
+                {showAdvancedAuth ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+
+              {showAdvancedAuth && (
+                <div className="p-3 pt-2 border-t border-border/50 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {selectedDB === "postgresql" && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">Default Schema (optional)</label>
+                        <Input
+                          placeholder="e.g. public"
+                          value={sfSchema === "PUBLIC" ? "" : sfSchema}
+                          onChange={(e) => setSfSchema(e.target.value)}
+                          className="h-9 font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                    {selectedDB === "snowflake" && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">Role (optional)</label>
+                        <Input
+                          placeholder="e.g. ANALYST_ROLE"
+                          value={sfRole}
+                          onChange={(e) => setSfRole(e.target.value)}
+                          className="h-9 font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                    {selectedDB !== "snowflake" && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground">Unix Socket Path (optional)</label>
+                        <Input
+                          placeholder={
+                            selectedDB === "mysql"
+                              ? "/var/run/mysqld/mysqld.sock"
+                              : "/tmp/.s.PGSQL.5432"
+                          }
+                          value={socketPath}
+                          onChange={(e) => setSocketPath(e.target.value)}
+                          className="h-9 font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted-foreground">Charset / Encoding</label>
+                      <Input
+                        placeholder={selectedDB === "mysql" ? "utf8mb4" : "UTF8"}
+                        value={charset}
+                        onChange={(e) => setCharset(e.target.value)}
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted-foreground">Connect Timeout (sec)</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={120}
+                        placeholder="10"
+                        value={connectTimeoutSec}
+                        onChange={(e) => setConnectTimeoutSec(e.target.value)}
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {selectedDB === "mysql" && (
+                    <label className="flex items-center gap-2 text-[11px] text-muted-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowPublicKeyRetrieval}
+                        onChange={(e) => setAllowPublicKeyRetrieval(e.target.checked)}
+                      />
+                      <span>
+                        Allow public key retrieval (<code className="font-mono">caching_sha2_password</code> fix for local MySQL 8+)
+                      </span>
+                    </label>
+                  )}
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-muted-foreground">Extra URI Query Parameters (optional)</label>
+                    <Input
+                      placeholder="e.g. application_name=datalens&timezone=UTC"
+                      value={extraParams}
+                      onChange={(e) => setExtraParams(e.target.value)}
+                      className="h-9 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {previewUri && (
