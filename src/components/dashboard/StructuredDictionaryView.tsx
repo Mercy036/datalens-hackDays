@@ -474,6 +474,22 @@ export function StructuredDictionaryView({ connectionId }: { connectionId: strin
                       Enrich AI
                     </Button>
                   </ActionTooltip>
+                  <ActionTooltip label="Regenerate rich, comprehensive AI documentation for ALL tables and relationships (preserves user-approved entries)">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 rounded-lg text-xs font-medium border-border/70 hover:bg-muted/60 gap-1.5"
+                      onClick={() => handleGenerateDocs(true)}
+                      disabled={generating}
+                    >
+                      {generating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
+                      )}
+                      Regenerate All
+                    </Button>
+                  </ActionTooltip>
                   {!editingTable && (
                     <ActionTooltip label="Write and approve your own description (preserved across future scans)">
                       <Button
@@ -591,7 +607,12 @@ export function StructuredDictionaryView({ connectionId }: { connectionId: strin
                         <th className="py-2.5 pr-4 font-medium">Field</th>
                         <th className="py-2.5 pr-4 font-medium">Type</th>
                         <th className="py-2.5 pr-4 font-medium min-w-[230px]">Description</th>
-                        <th className="py-2.5 pr-3 font-medium">Source</th>
+                        <th className="py-2.5 pr-3 font-medium">
+                          <span className="inline-flex items-center gap-1">
+                            Source
+                            <InfoTip label="Provenance of the field description: Confirmed (team-approved), AI (generated from metadata), DB (catalog comment), or Undocumented." />
+                          </span>
+                        </th>
                         <th className="py-2.5 w-9"></th>
                       </tr>
                     </thead>

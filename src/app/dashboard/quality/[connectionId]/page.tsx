@@ -8,6 +8,7 @@ import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
 import { Button } from "../../../../components/ui/button";
 import { Loader2, AlertTriangle, CheckCircle2, BarChart3, Sparkles, Database } from "lucide-react";
+import { InfoTip } from "../../../../components/ui/info-tip";
 
 export default function QualityDynamicPage({ params }: { params: Promise<{ connectionId: string }> }) {
   const { connectionId } = use(params);
@@ -99,7 +100,10 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
   return (
     <DashboardLayout>
       <div className="mb-8">
-        <h1 className="text-2xl font-bold mb-1">Data Quality Audit</h1>
+        <div className="flex items-center gap-2 mb-1">
+          <h1 className="text-2xl font-bold">Data Quality Audit</h1>
+          <InfoTip label="Profiles a selected table directly in your database to compute non-null completeness, distinct uniqueness, and numeric averages." />
+        </div>
         <p className="text-sm text-muted-foreground">Analyze completeness, uniqueness, and statistical health.</p>
       </div>
 
@@ -209,7 +213,10 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
 
                 <div className="space-y-2">
                   <div className="flex justify-between text-[11px] font-bold">
-                    <span className="text-muted-foreground uppercase tracking-tighter">Completeness</span>
+                    <span className="text-muted-foreground uppercase tracking-tighter inline-flex items-center gap-1">
+                      Completeness
+                      <InfoTip label="Percentage of rows in this column that are non-NULL. 100% means zero missing values." />
+                    </span>
                     <span className={m.completeness > 90 ? 'text-green-500' : 'text-amber-500'}>
                       {m.completeness.toFixed(1)}%
                     </span>
@@ -224,12 +231,18 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
 
                 <div className="grid grid-cols-2 gap-4 pt-3 border-t border-border/40">
                   <div>
-                    <p className="text-[9px] text-muted-foreground uppercase font-bold tracking-tight">Uniqueness</p>
+                    <p className="text-[9px] text-muted-foreground uppercase font-bold tracking-tight inline-flex items-center gap-1">
+                      Uniqueness
+                      <InfoTip label="Percentage of distinct values relative to total rows (COUNT(DISTINCT col) / COUNT(*)). 100% indicates every value is unique." />
+                    </p>
                     <p className="text-sm font-black">{m.uniqueness.toFixed(1)}%</p>
                   </div>
                   {m.avg !== null && (
                     <div>
-                      <p className="text-[9px] text-muted-foreground uppercase font-bold tracking-tight">Mean Value</p>
+                      <p className="text-[9px] text-muted-foreground uppercase font-bold tracking-tight inline-flex items-center gap-1">
+                        Mean Value
+                        <InfoTip label="Arithmetic average (AVG) across all non-NULL values in this numeric column." />
+                      </p>
                       <p className="text-sm font-black text-primary">{Number(m.avg).toLocaleString()}</p>
                     </div>
                   )}

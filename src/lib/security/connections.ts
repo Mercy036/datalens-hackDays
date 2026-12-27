@@ -19,6 +19,7 @@ export type SafeConnectionDTO = {
   description: string | null;
   redactedUri: string;
   hasCustomNeo4j: boolean;
+  needsReconnect?: boolean;
   isDemo: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -58,12 +59,14 @@ export function getDemoFallbackUri(): string {
 export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeConnectionDTO {
   let redacted = "***";
   let env: ConnectionEnvironment = (row.environment === "local" ? "local" : "cloud");
+  let needsReconnect = false;
   try {
     const plain = decryptCredential(row.tableUri);
     redacted = redactUri(plain);
     env = row.environment === "schema_only" || row.environment === "bridge" ? "local" : classifyConnectionEnvironment(plain);
   } catch {
-    redacted = redactUri(row.tableUri);
+    needsReconnect = row.environment !== "schema_only" && row.environment !== "bridge";
+    redacted = needsReconnect ? "Needs reconnect (encryption key mismatch)" : "Stored schema";
   }
   return {
     id: row.id,
@@ -74,6 +77,7 @@ export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeC
     description: row.description,
     redactedUri: redacted,
     hasCustomNeo4j: Boolean(row.neo4jUri),
+    needsReconnect,
     isDemo: false,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -118,7 +122,17 @@ export async function resolveAuthorizedConnection(
 
   if (!conn) return null;
 
-  const uri = decryptCredential(conn.tableUri);
+  let uri: string;
+  try {
+    uri = decryptCredential(conn.tableUri);
+  } catch {
+    if (conn.environment === "schema_only" || conn.environment === "bridge") {
+      uri = `${conn.environment}://stored`;
+    } else {
+      console.warn(`[Security] Failed to decrypt credentials for connection ${conn.id}; skipping.`);
+      return null;
+    }
+  }
   const dialect = detectDialect(uri) ?? "postgres";
 
   return {

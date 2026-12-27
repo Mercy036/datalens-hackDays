@@ -8,7 +8,9 @@ import { getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
 import {
   buildChatAgentSystemPrompt,
   createChatAgentTools,
+  loadSnapshotForAgent,
 } from "@/src/lib/intelligence/chat-agent";
+import { assertNoRowLevelData } from "@/src/lib/intelligence/ai";
 import { classifyQueryIntent } from "@/src/lib/intelligence/intent-core";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { matchGlossaryTerms } from "@/src/lib/intelligence/semantic-core";
@@ -32,7 +34,7 @@ function extractLatestUserText(messages: unknown[]): string {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { messages, connectionId } = body ?? {};
+    const { messages, connectionId, contextTables } = body ?? {};
 
     if (!connectionId || typeof connectionId !== "string") {
       return NextResponse.json({ error: "connectionId is required." }, { status: 400 });
@@ -98,9 +100,67 @@ export async function POST(req: Request) {
       }
     }
 
+    // Resolve pinned user-selected tables as focused metadata-only context
+    let pinnedTablesContext = "";
+    const selectedList = Array.isArray(contextTables)
+      ? contextTables.filter((t): t is string => typeof t === "string" && t.trim().length > 0).slice(0, 20)
+      : [];
+
+    if (selectedList.length > 0) {
+      try {
+        const snapshot = await loadSnapshotForAgent(resolved);
+        if (snapshot) {
+          const pinnedBlocks: string[] = [];
+          for (const rawTarget of selectedList) {
+            const cleaned = rawTarget.trim().toLowerCase();
+            const matched = snapshot.tables.find(
+              (t) =>
+                `${t.schema}.${t.name}`.toLowerCase() === cleaned ||
+                t.name.toLowerCase() === cleaned
+            );
+            if (!matched) continue;
+            const outgoing = snapshot.relationships.filter(
+              (r) => r.sourceSchema === matched.schema && r.sourceTable === matched.name
+            );
+            const incoming = snapshot.relationships.filter(
+              (r) => r.targetSchema === matched.schema && r.targetTable === matched.name
+            );
+            const tableMeta = {
+              table: `${matched.schema}.${matched.name}`,
+              type: matched.type,
+              estimatedRowCount: matched.rowCount,
+              description: matched.businessDescription ?? matched.comment ?? null,
+              technicalPurpose: matched.technicalPurpose ?? null,
+              columns: matched.columns.map((c) => ({
+                name: c.name,
+                dataType: c.dataType,
+                nullable: c.nullable,
+                pk: c.isPrimaryKey,
+                fk: c.isForeignKey && c.references ? `${c.references.schema}.${c.references.table}.${c.references.column}` : null,
+                description: c.businessDescription ?? c.comment ?? null,
+              })),
+              outgoingRelationships: outgoing.map(
+                (r) => `${r.sourceColumn} -> ${r.targetSchema}.${r.targetTable}.${r.targetColumn} (${r.relationType})`
+              ),
+              incomingRelationships: incoming.map(
+                (r) => `${r.sourceSchema}.${r.sourceTable}.${r.sourceColumn} -> ${r.targetColumn} (${r.relationType})`
+              ),
+            };
+            assertNoRowLevelData(tableMeta);
+            pinnedBlocks.push(JSON.stringify(tableMeta));
+          }
+          if (pinnedBlocks.length > 0) {
+            pinnedTablesContext = `\n\nPINNED USER-SELECTED TABLE CONTEXT (the user explicitly attached these tables to their prompt — prioritize and focus on them; metadata only, zero raw rows):\n${pinnedBlocks.join("\n")}`;
+          }
+        }
+      } catch {
+        // Non-fatal; proceed without pinned table expansion
+      }
+    }
+
     const routingGuidance = `\n\nDETECTED QUERY INTENT: \`${intent.intent}\` (confidence: ${Math.round(
       intent.confidence * 100
-    )}%). Prefer these tools first to minimize unnecessary calls: ${intent.recommendedTools.join(", ")}.${glossaryContext}`;
+    )}%). Prefer these tools first to minimize unnecessary calls: ${intent.recommendedTools.join(", ")}.${glossaryContext}${pinnedTablesContext}`;
 
     const result = streamText({
       model: google(getPrimaryGeminiModel()),

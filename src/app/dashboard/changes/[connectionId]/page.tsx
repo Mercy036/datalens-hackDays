@@ -154,8 +154,9 @@ export default function SchemaChangesPage({
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
                       <h2 className="text-base font-semibold font-mono">Snapshot v{activeScan.version}</h2>
-                      <p className="text-xs text-muted-foreground font-mono mt-0.5">
+                      <p className="text-xs text-muted-foreground font-mono mt-0.5 inline-flex items-center gap-1.5">
                         hash: {activeScan.snapshotHash.slice(0, 16)}… · {activeScan.durationMs}ms
+                        <InfoTip label="Deterministic cryptographic hash of all tables, columns, indexes, and foreign keys in this version. Identical hashes mean zero structural drift." />
                       </p>
                     </div>
                   </div>
@@ -191,6 +192,7 @@ export default function SchemaChangesPage({
                         <div className="rounded-lg border border-rose-500/25 bg-rose-500/5 p-3.5 space-y-2">
                           <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
                             <Minus className="w-3.5 h-3.5" /> Removed Tables (Potentially Breaking · {diff.removedTables!.length})
+                            <InfoTip label="Tables present in the previous snapshot that no longer exist — dashboards, metrics, or SQL queries referencing them may fail." />
                           </p>
                           <div className="flex flex-wrap gap-1.5">
                             {diff.removedTables!.map((tbl) => (

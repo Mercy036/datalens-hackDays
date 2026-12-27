@@ -27,6 +27,7 @@ import { getDashboardStats } from "@/src/actions/db";
 import Link from "next/link";
 import { Button } from "@/src/components/ui/button";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
+import { SourceSwitcher } from "../../components/dashboard/SourceSwitcher";
 import { motion } from "framer-motion";
 import { cn } from "@/src/lib/utils";
 
@@ -87,6 +88,17 @@ export default function DashboardOverview() {
     }
     loadStats();
   }, [session, authLoading]);
+
+  const handleSelectSource = (newConnId: string) => {
+    if (!newConnId) return;
+    setLastConnId(newConnId);
+    try {
+      localStorage.setItem("last_connection_id", newConnId);
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new CustomEvent("datalens:connection-changed", { detail: newConnId }));
+  };
 
   const activeConnection = connections.find((c) => c.id === lastConnId) ?? null;
   const tablesHref = lastConnId ? `/dashboard/tables/${lastConnId}` : "/dashboard/tables";
@@ -173,8 +185,8 @@ export default function DashboardOverview() {
 
   return (
     <DashboardLayout>
-      {/* Crisp Apple-style top header with segmented switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+      {/* Crisp Apple-style top header with source selector & segmented switcher */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight flex items-center gap-2">
             {activeTab === "dashboard" ? (
@@ -198,7 +210,15 @@ export default function DashboardOverview() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Source Switcher Dropdown */}
+          <SourceSwitcher
+            variant="header"
+            activeId={lastConnId}
+            connections={connections}
+            onSelect={handleSelectSource}
+          />
+
           {/* Segmented Control */}
           <div className="inline-flex items-center rounded-full border border-border/70 bg-card/60 p-1">
             <ActionTooltip label="AI-built interactive charts, filters, and prompt builder for the active database">
@@ -243,6 +263,19 @@ export default function DashboardOverview() {
           </ActionTooltip>
         </div>
       </div>
+
+      {activeConnection?.needsReconnect && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+          <span>
+            Connection <strong>{activeConnection.name}</strong> was encrypted with a previous key and cannot be decrypted. Reconnect it once to restore live queries.
+          </span>
+          <Link href="/connect">
+            <Button size="sm" variant="outline" className="h-7 rounded-lg text-xs">
+              Reconnect Database
+            </Button>
+          </Link>
+        </div>
+      )}
 
       {activeTab === "dashboard" ? (
         <AiDashboardWorkspace

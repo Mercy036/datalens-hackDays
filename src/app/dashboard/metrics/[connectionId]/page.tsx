@@ -150,12 +150,14 @@ export default function MetricRegistryPage({
               <p className="flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 Circular dependency detected: {circularPairs.map((p) => `${p[0]} ↔ ${p[1]}`).join(", ")}
+                <InfoTip label="Two or more metrics reference each other in a loop, which can cause infinite recursion or inconsistent calculations." />
               </p>
             )}
             {duplicateFormulas.length > 0 && (
               <p className="flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 Duplicate SQL formulas shared across: {duplicateFormulas.map((d) => d.metricNames.join(" / ")).join("; ")}
+                <InfoTip label="Multiple metric definitions share the exact same SQL expression — consider consolidating or clarifying distinct names." />
               </p>
             )}
           </div>

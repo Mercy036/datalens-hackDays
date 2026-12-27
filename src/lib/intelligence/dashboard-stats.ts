@@ -252,13 +252,46 @@ function isPiiColumn(colName: string): boolean {
 
 function isNumericMeasure(col: ColumnNode): boolean {
   if (!isNumericType(col.dataType) || col.isPrimaryKey || col.isForeignKey) return false;
-  if (/(^id$|_id$|ordinal|position|version|year|month|day|port|zip|postal)/i.test(col.name)) {
+  if (
+    /(^id$|_id$|_no$|_num$|_number$|_code$|_key$|ordinal|position|sequential|sequence|version|year|month|day|port|zip|postal|pin|ssn|phone|fax|sort_order|seq|index|flag|^(val|value|data|count|num)$)/i.test(
+      col.name
+    )
+  ) {
     return false;
   }
   return true;
 }
 
+function isHighImpactMeasure(colName: string): boolean {
+  return /(salary|wage|compensation|payroll|expenditure|expense|spend|cost|budget|revenue|sales|income|profit|margin|amount|total|price|payment|balance|fee|tax|discount|bonus|commission|subtotal|qty|quantity|hours|duration|score|rating)/i.test(
+    colName
+  );
+}
+
+function isJunctionOrLookupTable(table: TableNode): boolean {
+  if (
+    /(^|_)(map|mapping|link|rel|relation|junction|bridge|assoc|xref|log|logs|audit|history|session|token|verification|migration|migrations|setting|settings|config|tag|tags|title|titles|role|roles|permission|permissions|dept_emp|dept_manager|department_employee|department_manager)(s)?$/i.test(
+      table.name
+    )
+  ) {
+    return true;
+  }
+  const fkCount = table.columns.filter((c) => c.isForeignKey).length;
+  const measureCount = table.columns.filter(isNumericMeasure).length;
+  if (fkCount >= 2 && measureCount === 0) {
+    return true;
+  }
+  return false;
+}
+
 function isCurrencyName(name: string): boolean {
+  if (
+    /(installment|sequential|sequence|count|qty|quantity|num|number|days|hours|minutes|seconds|pct|percent|ratio|rate|score|rating)/i.test(
+      name
+    )
+  ) {
+    return false;
+  }
   return /(price|amount|revenue|total|cost|balance|fee|tax|discount|spend|salary|payment|margin|profit|subtotal|value)/i.test(
     name
   );
@@ -417,14 +450,100 @@ export function buildDeterministicStarterDashboard(snapshot: DatabaseSnapshot): 
   };
 
   // ---------------------------------------------------------------------------
-  // 1. KEY METRICS (KPIs) — Every business table + numeric measures + distinct FKs
+  // 1. KEY METRICS (KPIs) — High-signal business measures & core entities only
   // ---------------------------------------------------------------------------
+  const MAX_KEY_METRICS = 8;
+  let kpiCount = 0;
+
+  // 1a. High-impact numeric & financial measures first (e.g. Total Salary, Total Expenditure, Revenue)
+  const rankedMeasures: Array<{
+    table: TableNode;
+    col: ColumnNode;
+    priority: number;
+  }> = [];
+
   for (const t of businessTables) {
+    for (const col of t.columns.filter(isNumericMeasure)) {
+      const highImpact = isHighImpactMeasure(col.name);
+      const currency = isCurrencyName(col.name);
+      const priority = (currency ? 10 : 0) + (highImpact ? 5 : 0);
+      rankedMeasures.push({ table: t, col, priority });
+    }
+  }
+  rankedMeasures.sort((a, b) => b.priority - a.priority);
+
+  for (const { table: t, col } of rankedMeasures) {
+    if (kpiCount >= MAX_KEY_METRICS) break;
+    const qt = qTable(t);
+    const qc = quoteIdentifier(col.name, dialect);
+    const dateBinding = getDateBinding(t);
+    const useAvg = isAveragePreferred(col.name);
+    const currency = isCurrencyName(col.name);
+
+    pushWidget({
+      id: `kpi-${useAvg ? "avg" : "sum"}-${t.name}-${col.name}`,
+      type: "kpi",
+      section: "kpis",
+      title: `${useAvg ? "Avg" : "Total"} ${titleize(col.name)}`,
+      subtitle: `${useAvg ? "Average" : "Sum"} of ${t.name}.${col.name}`,
+      span: 1,
+      sql: useAvg
+        ? `SELECT ${roundAvgExpr(qc)} AS value FROM ${qt}`
+        : `SELECT COALESCE(SUM(${qc}), 0) AS value FROM ${qt}`,
+      xKey: "",
+      yKey: "value",
+      format: currency ? "currency" : "compact",
+      reasoning: `Tracks key business measure ${t.name}.${col.name} using ${useAvg ? "AVG" : "SUM"}.`,
+      sourceTables: [`${t.schema}.${t.name}`],
+      filterColumns: dateBinding,
+    });
+    kpiCount++;
+
+    // For major compensation/expenditure/revenue totals, also add an Average card when slots remain
+    if (
+      !useAvg &&
+      kpiCount < MAX_KEY_METRICS &&
+      /(salary|wage|expenditure|expense|revenue|amount|price|payment|budget|cost)/i.test(col.name)
+    ) {
+      pushWidget({
+        id: `kpi-avg-${t.name}-${col.name}`,
+        type: "kpi",
+        section: "kpis",
+        title: `Average ${titleize(col.name)}`,
+        subtitle: `Mean ${col.name} per record in ${t.name}`,
+        span: 1,
+        sql: `SELECT ${roundAvgExpr(qc)} AS value FROM ${qt}`,
+        xKey: "",
+        yKey: "value",
+        format: currency ? "currency" : "compact",
+        reasoning: `Complements Total ${titleize(col.name)} with per-record average in ${t.name}.`,
+        sourceTables: [`${t.schema}.${t.name}`],
+        filterColumns: dateBinding,
+      });
+      kpiCount++;
+    }
+  }
+
+  // 1b. Core entity counts ONLY (exclude junction/lookup/history/title tables & measure-only tables)
+  const coreEntityTables = businessTables.filter((t) => {
+    if (isJunctionOrLookupTable(t)) return false;
+    const nonKeyCols = t.columns.filter(
+      (c) => !c.isPrimaryKey && !c.isForeignKey && !isTemporalType(c.dataType)
+    );
+    const hasOnlyNumericMeasures =
+      nonKeyCols.length > 0 && nonKeyCols.every((c) => isNumericMeasure(c));
+    if (hasOnlyNumericMeasures && nonKeyCols.length <= 2) {
+      return false;
+    }
+    return true;
+  });
+
+  for (const t of coreEntityTables) {
+    if (kpiCount >= MAX_KEY_METRICS) break;
     const qt = qTable(t);
     const tLabel = titleize(t.name);
     const dateBinding = getDateBinding(t);
 
-    // Table record count KPI
     pushWidget({
       id: `kpi-count-${t.name}`,
       type: "kpi",
@@ -436,56 +555,11 @@ export function buildDeterministicStarterDashboard(snapshot: DatabaseSnapshot): 
       xKey: "",
       yKey: "value",
       format: "compact",
-      reasoning: `Tracks total volume of records stored in ${t.schema}.${t.name}.`,
+      reasoning: `Tracks core entity volume in ${t.schema}.${t.name}.`,
       sourceTables: [`${t.schema}.${t.name}`],
       filterColumns: dateBinding,
     });
-
-    // Numeric measure KPIs (SUM or AVG depending on column semantics)
-    const measures = t.columns.filter(isNumericMeasure);
-    for (const col of measures) {
-      const qc = quoteIdentifier(col.name, dialect);
-      const useAvg = isAveragePreferred(col.name);
-      const currency = isCurrencyName(col.name);
-      pushWidget({
-        id: `kpi-${useAvg ? "avg" : "sum"}-${t.name}-${col.name}`,
-        type: "kpi",
-        section: "kpis",
-        title: `${useAvg ? "Avg" : "Total"} ${titleize(col.name)}`,
-        subtitle: `${useAvg ? "Average" : "Sum"} of ${t.name}.${col.name}`,
-        span: 1,
-        sql: useAvg
-          ? `SELECT ${roundAvgExpr(qc)} AS value FROM ${qt}`
-          : `SELECT COALESCE(SUM(${qc}), 0) AS value FROM ${qt}`,
-        xKey: "",
-        yKey: "value",
-        format: currency ? "currency" : "compact",
-        reasoning: `Summarizes numeric measure ${t.name}.${col.name} using ${useAvg ? "AVG" : "SUM"}.`,
-        sourceTables: [`${t.schema}.${t.name}`],
-        filterColumns: dateBinding,
-      });
-    }
-
-    // Distinct FK entity count KPI for first 2 FKs per table (entity reach/breadth)
-    const fks = t.columns.filter((c) => c.isForeignKey);
-    for (const fk of fks.slice(0, 2)) {
-      const qc = quoteIdentifier(fk.name, dialect);
-      pushWidget({
-        id: `kpi-distinct-${t.name}-${fk.name}`,
-        type: "kpi",
-        section: "kpis",
-        title: `Unique ${titleize(fk.name)}`,
-        subtitle: `Distinct ${fk.name} referenced in ${t.name}`,
-        span: 1,
-        sql: `SELECT COUNT(DISTINCT ${qc}) AS value FROM ${qt}`,
-        xKey: "",
-        yKey: "value",
-        format: "compact",
-        reasoning: `Measures unique referenced entities linked via ${t.name}.${fk.name}.`,
-        sourceTables: [`${t.schema}.${t.name}`],
-        filterColumns: dateBinding,
-      });
-    }
+    kpiCount++;
   }
 
   // ---------------------------------------------------------------------------

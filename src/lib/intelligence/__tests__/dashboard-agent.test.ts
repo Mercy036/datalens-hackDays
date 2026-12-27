@@ -189,13 +189,18 @@ describe("applyWidgetFilters", () => {
 });
 
 describe("buildDeterministicStarterDashboard", () => {
-  it("produces an unrestricted v2 DashboardSpec across all 5 sections with FK JOINs, correlations, and zero PII", () => {
+  it("produces a focused v4 DashboardSpec across all 5 sections with high-signal KPIs, FK JOINs, correlations, and zero PII", () => {
     const spec = buildDeterministicStarterDashboard(sampleSnapshot);
     const parsed = DashboardSpecSchema.parse(spec);
 
     assert.equal(parsed.generatedBy, "deterministic");
-    assert.equal(parsed.generatorVersion, 2);
-    assert.ok(parsed.widgets.length >= 12, `Expected >=12 insights, got ${parsed.widgets.length}`);
+    assert.equal(parsed.generatorVersion, 4);
+    assert.ok(parsed.widgets.length >= 10, `Expected >=10 insights, got ${parsed.widgets.length}`);
+
+    const kpis = parsed.widgets.filter((w) => w.type === "kpi");
+    assert.ok(kpis.length >= 2 && kpis.length <= 8, `Expected 2..8 relevant KPIs, got ${kpis.length}`);
+    assert.ok(kpis.some((k) => /Total Amount/i.test(k.title)));
+    assert.ok(!kpis.some((k) => /Unique /i.test(k.title)));
 
     // All 5 logical sections populated
     for (const sec of ["kpis", "trends", "breakdowns", "relationships", "snapshots"]) {

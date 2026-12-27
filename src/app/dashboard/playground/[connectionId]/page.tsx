@@ -28,6 +28,7 @@ import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
 import { Button } from "../../../../components/ui/button";
 import { Badge } from "../../../../components/ui/badge";
+import { InfoTip } from "../../../../components/ui/info-tip";
 import {
   Dialog,
   DialogContent,
@@ -248,6 +249,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
   const [loading, setLoading] = useState(false);
   const [dbTables, setDbTables] = useState<any[]>([]);
   const [dbRels, setDbRels] = useState<Relation[]>([]);
+  const tableSchemasRef = useRef<Record<string, string>>({});
 
   // React Flow state
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -290,7 +292,8 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
     });
 
     try {
-      const res = await getSampleRowsAction(decodedConnectionId, tableName, session?.user?.id);
+      const schemaName = tableSchemasRef.current[tableName];
+      const res = await getSampleRowsAction(decodedConnectionId, tableName, session?.user?.id, schemaName);
       if (res.success && res.data) {
         cachedSamples.current[tableName] = res.data;
         setPreviewData((prev) => {
@@ -394,16 +397,20 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
 
         // Group schema by tables
         const newTableGroups: Record<string, { name: string; isFk: boolean; isPk: boolean; isPoly?: boolean }[]> = {};
+        const newTableSchemas: Record<string, string> = {};
         data.schema.forEach((curr: any) => {
           const tableName = curr.table_name || curr.TABLE_NAME;
+          const tableSchema = curr.table_schema || curr.TABLE_SCHEMA;
           const columnName = curr.column_name || curr.COLUMN_NAME;
           const isPk = curr.is_primary_key === true || curr.is_primary_key === "true";
           const isPoly = polyColumns.has(`${tableName}.${columnName}`);
           const isFk = fkColumns.has(`${tableName}.${columnName}`) || curr.is_foreign_key || isPoly;
 
           if (!newTableGroups[tableName]) newTableGroups[tableName] = [];
+          if (tableSchema && !newTableSchemas[tableName]) newTableSchemas[tableName] = tableSchema;
           newTableGroups[tableName].push({ name: columnName, isFk, isPk, isPoly });
         });
+        tableSchemasRef.current = newTableSchemas;
 
         const tableArray = Object.entries(newTableGroups).map(([name, columns]) => ({ name, columns }));
         setDbTables(tableArray);
@@ -654,6 +661,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
               <span className="text-[10px] bg-primary/15 text-primary border border-primary/20 px-2 py-0.5 rounded-full uppercase font-mono font-semibold animate-pulse">
                 Sandbox
               </span>
+              <InfoTip label="Safe visual sandbox to add/remove tables, draw experimental joins, and simulate FK blast radius without altering your real database." />
             </h1>
             <p className="text-sm text-muted-foreground mt-1">
               Add and delete schema entities visually. Confirming drops simulates schema-integrity blast radius reports.
@@ -696,6 +704,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
             <span className="flex items-center gap-1.5">
               <span className="w-3.5 h-1.5 border-b-2 border-red-500 animate-pulse" />
               <span className="text-red-500 font-mono font-bold">Blast Radius Wave</span>
+              <InfoTip label="Highlights downstream foreign-key constraints and routes that would break if the selected table were dropped." />
             </span>
           </div>
           <div className="text-[10px] text-muted-foreground flex items-center gap-1 font-mono">
