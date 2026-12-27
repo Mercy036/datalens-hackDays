@@ -15,6 +15,7 @@ import {
   DatabaseZap,
   ExternalLink,
   Loader2,
+  Play,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -28,6 +29,7 @@ import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { Badge } from "@/src/components/ui/badge";
 import { checkEmbeddingStatus, embedDocumentationData } from "@/src/actions/chat";
+import { executeInlineChatSqlAction } from "@/src/actions/dashboardAgent";
 import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
 const STARTER_PROMPTS = [
@@ -114,13 +116,61 @@ function CodeBlock({
   className,
   children,
   connectionId,
+  isStreaming,
 }: {
   className?: string;
   children?: React.ReactNode;
   connectionId: string;
+  isStreaming?: boolean;
 }) {
   const code = String(children ?? "").replace(/\n$/, "");
-  const isSql = /language-sql/i.test(className ?? "");
+  const isFencedBlock = Boolean(className) || code.includes("\n");
+  const isSql = isFencedBlock && (/language-sql/i.test(className ?? "") || /^\s*(SELECT|WITH)\b/i.test(code));
+  const canAutoRun = isSql && /^\s*(SELECT|WITH)\b/i.test(code);
+
+  const [execState, setExecState] = useState<{
+    loading: boolean;
+    ran: boolean;
+    rows: Record<string, unknown>[];
+    durationMs?: number;
+    error?: string;
+    offlineOnly?: boolean;
+  }>({ loading: false, ran: false, rows: [] });
+  const [showTable, setShowTable] = useState(true);
+  const autoRanRef = useRef<string | null>(null);
+
+  const runQuery = async (sqlToRun: string) => {
+    setExecState((prev) => ({ ...prev, loading: true, error: undefined }));
+    try {
+      const res = await executeInlineChatSqlAction(connectionId, sqlToRun);
+      setExecState({
+        loading: false,
+        ran: true,
+        rows: res.rows ?? [],
+        durationMs: res.durationMs,
+        error: res.success ? undefined : res.error,
+        offlineOnly: res.offlineOnly,
+      });
+      setShowTable(true);
+    } catch (err: unknown) {
+      setExecState({
+        loading: false,
+        ran: true,
+        rows: [],
+        error: err instanceof Error ? err.message : "Query execution failed.",
+      });
+    }
+  };
+
+  // Automatically execute read-only SQL directly DB -> browser once streaming finishes
+  useEffect(() => {
+    if (!canAutoRun || isStreaming) return;
+    const trimmed = code.trim();
+    if (!trimmed || autoRanRef.current === trimmed) return;
+    autoRanRef.current = trimmed;
+    runQuery(trimmed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canAutoRun, isStreaming, code, connectionId]);
 
   const handleCopy = () => {
     navigator.clipboard?.writeText(code);
@@ -135,11 +185,30 @@ function CodeBlock({
     );
   }
 
+  const cols = execState.rows.length > 0 ? Object.keys(execState.rows[0]) : [];
+
   return (
-    <div className="my-2 rounded-lg border border-border overflow-hidden bg-zinc-950 text-zinc-100">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[10px] text-zinc-400">
+    <div className="my-3 rounded-xl border border-border/80 overflow-hidden bg-zinc-950 text-zinc-100">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[10px] text-zinc-400">
         <span className="font-mono uppercase">{isSql ? "SQL (Read-Only)" : className.replace("language-", "")}</span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          {canAutoRun && (
+            <ActionTooltip label="Execute read-only SQL directly from DB to your browser (zero rows sent to AI)">
+              <button
+                type="button"
+                disabled={execState.loading}
+                onClick={() => runQuery(code.trim())}
+                className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition-colors font-medium"
+              >
+                {execState.loading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Play className="w-3 h-3" />
+                )}
+                {execState.ran ? "Re-run" : "Run"}
+              </button>
+            </ActionTooltip>
+          )}
           <ActionTooltip label="Copy this code snippet to your clipboard">
             <button
               type="button"
@@ -150,12 +219,12 @@ function CodeBlock({
             </button>
           </ActionTooltip>
           {isSql && (
-            <ActionTooltip label="Open SQL Studio to inspect, edit, and safely execute read-only SQL">
+            <ActionTooltip label="Open SQL Studio to inspect, edit, and chart results">
               <Link
                 href={`/dashboard/studio/${encodeURIComponent(connectionId)}`}
-                className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 transition-colors"
+                className="flex items-center gap-1 text-zinc-300 hover:text-white transition-colors"
               >
-                <ExternalLink className="w-3 h-3" /> SQL Studio
+                <ExternalLink className="w-3 h-3" /> Studio
               </Link>
             </ActionTooltip>
           )}
@@ -164,6 +233,101 @@ function CodeBlock({
       <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed">
         <code>{code}</code>
       </pre>
+
+      {/* Live Inline Query Result Panel (DB -> Browser directly, ZERO rows sent to AI) */}
+      {canAutoRun && (execState.loading || execState.ran) && (
+        <div className="border-t border-zinc-800 bg-zinc-900/60">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[10px]">
+            <div className="flex items-center gap-2 min-w-0">
+              {execState.loading ? (
+                <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                  <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                  Running query directly against database…
+                </span>
+              ) : execState.error ? (
+                <span className="text-amber-400 truncate">
+                  {execState.offlineOnly ? "Offline schema · " : "Query error: "}
+                  {execState.error}
+                </span>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                    <ShieldCheck className="w-3 h-3" />
+                    Direct Result
+                  </span>
+                  <span className="text-zinc-400 tabular-nums">
+                    {execState.rows.length} row{execState.rows.length !== 1 ? "s" : ""}
+                    {execState.durationMs !== undefined ? ` · ${execState.durationMs}ms` : ""}
+                  </span>
+                  <span className="hidden sm:inline text-zinc-500">
+                    (never sent to AI)
+                  </span>
+                </>
+              )}
+            </div>
+            {!execState.loading && !execState.error && execState.rows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowTable((v) => !v)}
+                className="text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
+              >
+                {showTable ? "Hide" : "Show"}
+              </button>
+            )}
+          </div>
+
+          {!execState.loading && !execState.error && showTable && execState.rows.length > 0 && (
+            <div className="overflow-x-auto max-h-64 border-t border-zinc-800/80 bg-zinc-950/90">
+              <table className="w-full text-left border-collapse text-[11.5px] font-mono">
+                <thead className="sticky top-0 bg-zinc-900 border-b border-zinc-800">
+                  <tr>
+                    {cols.map((col) => (
+                      <th
+                        key={col}
+                        className="px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 whitespace-nowrap"
+                      >
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {execState.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-zinc-900/50 transition-colors">
+                      {cols.map((col) => {
+                        const val = row[col];
+                        const display =
+                          val === null || val === undefined
+                            ? "NULL"
+                            : typeof val === "object"
+                              ? JSON.stringify(val)
+                              : String(val);
+                        return (
+                          <td
+                            key={col}
+                            className={`px-3 py-1.5 whitespace-nowrap max-w-[260px] truncate tabular-nums ${
+                              val === null || val === undefined ? "text-zinc-500 italic" : "text-zinc-100"
+                            }`}
+                            title={display}
+                          >
+                            {display}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {!execState.loading && !execState.error && execState.rows.length === 0 && (
+            <p className="px-3 pb-2.5 text-[11px] text-zinc-400">
+              Query succeeded and returned 0 rows.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -484,7 +648,11 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
                                 </td>
                               ),
                               code: ({ className, children }) => (
-                                <CodeBlock className={className} connectionId={connectionId}>
+                                <CodeBlock
+                                  className={className}
+                                  connectionId={connectionId}
+                                  isStreaming={isBusy && msg.id === messages[messages.length - 1]?.id}
+                                >
                                   {children}
                                 </CodeBlock>
                               ),

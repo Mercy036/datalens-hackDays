@@ -536,6 +536,113 @@ export async function executeWidgetQueryAction(
 }
 
 /**
+ * Executes a validated read-only SQL block directly from the Chat UI.
+ * Results stream STRAIGHT from the user's database to the browser — ZERO rows
+ * are ever sent to Gemini or any external AI provider (strict Zero-Row Privacy).
+ */
+export async function executeInlineChatSqlAction(
+  connectionId: string,
+  rawSql: string
+): Promise<{
+  success: boolean;
+  rows: Record<string, unknown>[];
+  appliedSql?: string;
+  durationMs?: number;
+  offlineOnly?: boolean;
+  error?: string;
+}> {
+  const started = Date.now();
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, rows: [], error: "Unauthorized or connection not found." };
+    }
+
+    // Schema-only uploads / bridge metadata syncs have no live reachable DB URI
+    if (
+      resolved.uri.startsWith("schema-upload://") ||
+      resolved.uri.startsWith("local-bridge://")
+    ) {
+      return {
+        success: false,
+        rows: [],
+        offlineOnly: true,
+        error: "Metadata-only connection — live SQL execution requires a reachable database.",
+      };
+    }
+
+    const validation = validateReadOnlySql(rawSql, resolved.dialect);
+    if (!validation.valid) {
+      return { success: false, rows: [], error: `Blocked: ${validation.reason}` };
+    }
+
+    const safeSql = enforceRowLimit(validation.normalizedSql, 50, resolved.dialect);
+    let rows: Record<string, unknown>[] = [];
+
+    if (resolved.dialect === "postgres") {
+      const postgres = await getPostgres();
+      const sqlConn = postgres(resolved.uri, getPostgresDriverOptions(resolved.uri, 10));
+      try {
+        const res = await sqlConn.begin("read only", async (tx) => {
+          await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
+          return await tx.unsafe(safeSql);
+        });
+        rows = JSON.parse(JSON.stringify(res));
+      } finally {
+        await sqlConn.end();
+      }
+    } else if (resolved.dialect === "mysql") {
+      const mysql = await getMySQL();
+      const conn = await mysql.createConnection(getMySQLDriverOptions(resolved.uri, 10_000));
+      try {
+        const [res] = await conn.execute(safeSql);
+        rows = JSON.parse(JSON.stringify(res));
+      } finally {
+        await conn.end();
+      }
+    } else if (resolved.dialect === "snowflake") {
+      const snowflake = await getSnowflake();
+      const url = new URL(resolved.uri);
+      const connection = snowflake.createConnection({
+        account: url.hostname,
+        username: decodeURIComponent(url.username),
+        password: decodeURIComponent(url.password),
+        database: url.pathname.split("/")[1],
+        schema: url.pathname.split("/")[2] || "PUBLIC",
+        warehouse: url.searchParams.get("warehouse") || undefined,
+      });
+      await new Promise<void>((res, rej) => connection.connect((err) => (err ? rej(err) : res())));
+      try {
+        const res = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
+          connection.execute({
+            sqlText: safeSql,
+            complete: (err, _stmt, data) =>
+              err ? reject(err) : resolve((data as Record<string, unknown>[]) ?? []),
+          });
+        });
+        rows = JSON.parse(JSON.stringify(res));
+      } finally {
+        await new Promise<void>((resolve) => connection.destroy(() => resolve()));
+      }
+    }
+
+    return {
+      success: true,
+      rows,
+      appliedSql: safeSql,
+      durationMs: Date.now() - started,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      rows: [],
+      durationMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
  * Per-chart Q&A in STRICT Zero-Row Privacy Mode:
  * Sends ONLY the chart metadata, SQL definition, related table dictionary,
  * and aggregate local stats (min/max/avg/trend/count) — NEVER raw row arrays!
