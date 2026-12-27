@@ -436,15 +436,20 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
         )}
 
         {/* Navigation */}
-        <nav className="flex-1 px-2 py-1 space-y-3.5 overflow-y-auto overflow-x-hidden">
+        <nav
+          className={cn(
+            "flex-1 py-1 overflow-y-auto overflow-x-hidden no-scrollbar",
+            showLabels ? "px-2 space-y-3" : "px-1.5 space-y-1.5"
+          )}
+        >
           {navGroups.map((group) => (
-            <div key={group.label} className="space-y-0.5">
+            <div key={group.label} className={showLabels ? "space-y-0.5" : "space-y-0.5 flex flex-col items-center"}>
               {showLabels ? (
                 <p className="px-2.5 pb-0.5 text-[10px] font-medium text-muted-foreground/60 select-none">
                   {group.label}
                 </p>
               ) : (
-                <div className="mx-2 my-1.5 h-px bg-border/50" />
+                <div className="w-6 my-1 h-px bg-border/50" />
               )}
               {group.items.map((item) => {
                 const isActive = item.exact
@@ -457,7 +462,7 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
                       href={item.path}
                       className={cn(
                         "flex items-center gap-2.5 rounded-lg text-[12.5px] transition-colors",
-                        showLabels ? "px-2.5 py-1.5" : "justify-center w-9 h-8 mx-auto",
+                        showLabels ? "px-2.5 py-1.5" : "justify-center w-9 h-8",
                         isActive
                           ? "bg-secondary text-foreground font-medium"
                           : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
