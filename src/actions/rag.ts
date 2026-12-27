@@ -1,574 +1,413 @@
 "use server";
 
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { getDatabaseMetadata, getConnectionStringById } from "./db";
-import { qdrant, COLLECTION_NAME } from "../lib/qdrant";
-import { v5 as uuidv5 } from "uuid";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db";
-import { entities, fields, relationships, schemaKnowledge, connections } from "../db/schema";
-import { eq, inArray, and } from "drizzle-orm";
-import { getSession } from "../lib/neo4j";
-import { generateDocumentationImages, saveImageMetadata } from "./puppeteerGenerator";
+import { qualityFindings, schemaKnowledge } from "../db/schema";
+import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import { getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
+import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
+import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
+import { analyzeSchemaQuality } from "@/src/lib/intelligence/quality-core";
+import {
+  indexKnowledgeForConnection,
+  retrieveDatabaseContext,
+} from "@/src/lib/intelligence/retrieval";
+import { validateSqlAgainstSnapshot } from "@/src/lib/intelligence/sql-validator";
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-const NAMESPACE = "8019c11c-b7db-4985-9c69-c44ded20f014"; // Standard UUID namespace
 
 export async function syncAIDocumentation(connectionId: string) {
-    if (!connectionId) return { success: false, error: "Connection ID required." };
+  if (!connectionId) return { success: false, error: "Connection ID required." };
 
-    let session;
-    try {
-        // 1. Fetch Metadata from Relational Database (Drizzle)
-        const dbEntities = await db
-            .select()
-            .from(entities)
-            .where(eq(entities.connectionId, connectionId));
-
-        console.log(`[RAG Backend] Found ${dbEntities.length} entities to document via Gemini.`);
-
-        if (dbEntities.length === 0) {
-            console.warn("[RAG Backend] Sync aborted: No entities found for connection:", connectionId);
-            return { success: false, error: "No tables/entities mapped in metadata yet. Please run SYNC TABLES first." };
-        }
-
-        const entityIds = dbEntities.map(e => e.id);
-        const dbFields = await db
-            .select()
-            .from(fields)
-            .where(inArray(fields.entityId, entityIds));
-
-        // 2. Initialize Neo4j Session for specific Relationship Queries
-        session = getSession();
-
-        // 3. Setup Gemini Model instance with strict parameters
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.1-flash-lite",
-            systemInstruction: `You are a senior enterprise data architect and technical documentation expert.
-
-Your task is to generate high-quality, professional database documentation in clean Markdown format.
-
-You are given structured schema JSON describing:
-- table name
-- fields (type, nullable, primary key, foreign key)
-- relationships (foreign key mappings)
-
-Follow these strict formatting rules:
-
-1. Use proper Markdown syntax only.
-2. Do NOT use ASCII separators like "|------|----|".
-3. Use properly formatted Markdown tables.
-4. If composite primary keys exist, clearly mention them in a separate section.
-5. Keep descriptions concise and professional.
-6. Do NOT invent fields or relationships.
-7. Do NOT repeat redundant information.
-8. Do NOT include implementation commentary.
-9. Output Markdown only.
-
-Documentation Structure:
-
-# {Table Name}
-
-## Overview
-Short professional business-level explanation of what the table represents.
-
-## Schema Summary
-- Total Fields: X
-- Primary Keys: ...
-- Foreign Keys: ...
-- Relationships: ...
-
-## Fields
-
-| Column | Type | Nullable | Key | Description |
-|--------|------|----------|-----|-------------|
-
-- If composite primary key exists, explicitly mention:
-  "This table uses a composite primary key consisting of (...)."
-
-## Relationships
-
-Clearly list:
-- \`column_name\` → \`referenced_table.referenced_column\`
-- Explain relationship type (one-to-many / many-to-many if inferable)
-
-Tone:
-- Clean
-- Enterprise
-- Technical
-- Precise
-
-Return Markdown only.`
-        });
-
-        // 4. Iterate over each entity and build JSON payload
-        for (const entity of dbEntities) {
-            const tableFields = dbFields.filter(f => f.entityId === entity.id);
-
-            // Query Neo4j for exact relationships hitting this specific node
-            const neo4jResult = await session.executeRead(async (tx: any) => {
-                const query = `
-                    MATCH (e:Entity {id: $entityId})-[:HAS_FIELD]->(sourceBase:Field)
-                    OPTIONAL MATCH (sourceBase)-[:REFERENCES_FIELD]->(targetField:Field)<-[:HAS_FIELD]-(targetEntity:Entity)
-                    RETURN sourceBase, targetField, targetEntity
-                `;
-                return await tx.run(query, { entityId: entity.id });
-            });
-
-            // Parse Neo4j relationships safely
-            const parsedRelationships: any[] = [];
-            neo4jResult.records.forEach((record: any) => {
-                const srcBase = record.get('sourceBase');
-                const tgtField = record.get('targetField');
-                const tgtEntity = record.get('targetEntity');
-
-                if (tgtField && tgtEntity) {
-                    parsedRelationships.push({
-                        field: srcBase.properties.name,
-                        references_table: tgtEntity.properties.name,
-                        references_field: tgtField.properties.name
-                    });
-                }
-            });
-
-            // Construct exact JSON syntax requested
-            const payload = {
-                table: entity.name,
-                fields: tableFields.map(f => ({
-                    name: f.name,
-                    type: f.type,
-                    nullable: f.isNullable,
-                    is_primary_key: f.isPrimaryKey,
-                    is_foreign_key: parsedRelationships.some(r => r.field === f.name)
-                })),
-                relationships: parsedRelationships
-            };
-
-            console.log(`[RAG Backend] Querying Gemini for documentation of ${entity.name}`);
-
-            // 5. Query LLM to translate JSON to Documentation Markdown
-            const prompt = `Generate documentation for the following database table schema object:\n\n${JSON.stringify(payload, null, 2)}`;
-            const result = await model.generateContent(prompt);
-            let markdownContent = result.response.text();
-
-            // Stripping any LLM code block wrappers just in case
-            markdownContent = markdownContent.replace(/^```markdown\n/, "").replace(/\n```$/, "");
-
-            console.log(`[RAG Backend] Upserting mapped documentation for ${entity.name}`);
-
-            // 6. Save the Markdown to schemaKnowledge table deterministically
-            await db
-                .insert(schemaKnowledge)
-                .values({
-                    connectionId: connectionId,
-                    entityName: entity.name,
-                    markdownContent: markdownContent,
-                    updatedAt: new Date()
-                })
-                .onConflictDoUpdate({
-                    target: [schemaKnowledge.connectionId, schemaKnowledge.entityName],
-                    set: { markdownContent: markdownContent, updatedAt: new Date() }
-                });
-
-            // 7. Generate and save styled images of the documentation using Puppeteer
-            const imageResult = await generateDocumentationImages(connectionId, entity.name, markdownContent);
-            if (imageResult.success && imageResult.images) {
-                await saveImageMetadata(connectionId, entity.name, imageResult.images);
-            } else {
-                console.error(`[RAG Backend] Image generation failed for ${entity.name}:`, imageResult.error);
-            }
-        }
-
-        let connectionString = "";
-        try {
-            const connObj = await db.select({ userId: connections.userId, tableUri: connections.tableUri }).from(connections).where(eq(connections.id, connectionId)).limit(1);
-            const userId = connObj[0]?.userId || "";
-            connectionString = connObj[0]?.tableUri || "";
-            await getOrGenerateBusinessReport(connectionId, userId);
-        } catch (e) {
-            console.error(e);
-        }
-
-        if (connectionString) {
-            try {
-                console.log(`[RAG Backend] Automatically indexing database in Qdrant for connection: ${connectionId}`);
-                await indexRemoteDatabase(connectionId, connectionString);
-            } catch (err) {
-                console.error("[RAG Backend] Automatic Qdrant indexing failed:", err);
-            }
-        }
-
-        return { success: true, message: `Successfully generated documentation for ${dbEntities.length} tables.` };
-
-    } catch (error: any) {
-        console.error("Documentation generation failed:", error);
-        return { success: false, error: error.message };
-    } finally {
-        if (session) {
-            await session.close();
-        }
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
+    if (resolved.isDemo) {
+      return { success: false, error: "AI sync requires a saved database connection." };
+    }
+
+    // 1. Metadata-only AI Data Dictionary generation (preserves user-approved docs, zero raw rows)
+    const dictSummary = await generateDictionaryForConnection(resolved.id);
+    if (!dictSummary.success) {
+      return { success: false, error: dictSummary.error || "Dictionary generation failed." };
+    }
+
+    // 2. Deterministic quality findings + executive summary refresh
+    try {
+      await getOrGenerateBusinessReport(resolved.id, resolved.userId ?? "");
+    } catch (e) {
+      console.error("[RAG Backend] Business report refresh skipped:", e);
+    }
+
+    // 3. Unified multi-level semantic indexing (metadata only)
+    try {
+      await indexKnowledgeForConnection(resolved.id);
+    } catch (err) {
+      console.error("[RAG Backend] Unified pgvector indexing failed:", err);
+    }
+
+    return {
+      success: true,
+      message: `Documented ${dictSummary.generatedCount} table(s), skipped ${dictSummary.skippedCount} unchanged, preserved ${dictSummary.preservedApprovedCount} approved.`,
+    };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Documentation generation failed:", error);
+    return { success: false, error: message };
+  }
 }
-export async function indexRemoteDatabase(connectionId: string, connectionString: string) {
-    try {
-        const result = await getDatabaseMetadata(connectionString);
-        if (!result.success || !result.data) {
-            return { success: false, error: result.error || "Failed to fetch metadata" };
-        }
 
-        const { schema } = result.data;
-        const model = genAI.getGenerativeModel({ model: "gemini-embedding-001" });
-
-        const tableData: Record<string, string[]> = {};
-        schema.forEach((col: any) => {
-            const tableName = col.table_name;
-            if (!tableData[tableName]) tableData[tableName] = [];
-            tableData[tableName].push(`${col.column_name} (${col.data_type})`);
-        });
-
-        const points = [];
-
-        for (const [tableName, columns] of Object.entries(tableData)) {
-            const description = `Database table "${tableName}" contains columns: ${columns.join(", ")}.`;
-            const embedResult = await model.embedContent(description);
-            const vector = embedResult.embedding.values;
-
-            // Generate a stable ID so re-indexing updates the same point
-            const pointId = uuidv5(`${connectionId}-${tableName}`, NAMESPACE);
-
-            points.push({
-                id: pointId,
-                vector: vector,
-                payload: {
-                    connection_id: connectionId,
-                    table_name: tableName,
-                    content: description,
-                    updated_at: new Date().toISOString()
-                }
-            });
-        }
-
-        // Check if collection exists and create if missing
-        const collectionsRes = await qdrant.getCollections();
-        const exists = collectionsRes.collections.some(c => c.name === COLLECTION_NAME);
-        if (!exists) {
-            console.log(`[Qdrant] Collection ${COLLECTION_NAME} missing. Creating it...`);
-            await qdrant.createCollection(COLLECTION_NAME, {
-                vectors: {
-                    size: 3072,
-                    distance: "Cosine"
-                }
-            });
-            await qdrant.createPayloadIndex(COLLECTION_NAME, {
-                field_name: "connection_id",
-                field_schema: "keyword",
-                wait: true
-            });
-        }
-
-        await qdrant.upsert(COLLECTION_NAME, {
-            wait: true,
-            points: points
-        });
-
-        return { success: true, message: "Database indexed in Qdrant successfully" };
-    } catch (error: any) {
-        console.error("Qdrant Indexing Error:", error);
-        return { success: false, error: error.message };
+export async function indexRemoteDatabase(connectionId: string, _connectionString?: string) {
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
+    const res = await indexKnowledgeForConnection(resolved.id);
+    if (!res.success) return { success: false, error: res.error };
+    return {
+      success: true,
+      message: `Indexed ${res.indexedCount} metadata-only documents into the unified knowledge store.`,
+    };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("pgvector Indexing Error:", error);
+    return { success: false, error: message };
+  }
 }
 
 export async function getRelevantTables(userQuery: string, connectionId: string) {
-    try {
-        const model = genAI.getGenerativeModel({ model: "gemini-embedding-001" });
-        const queryEmbed = await model.embedContent(userQuery);
-        const vector = queryEmbed.embedding.values;
-
-        const searchResult = await qdrant.search(COLLECTION_NAME, {
-            vector: vector,
-            filter: {
-                must: [{ key: "connection_id", match: { value: connectionId } }]
-            },
-            limit: 8
-        });
-
-        return {
-            success: true,
-            data: searchResult.map(hit => hit.payload)
-        };
-    } catch (error: any) {
-        return { success: false, error: error.message };
-    }
+  try {
+    const retrieval = await retrieveDatabaseContext(userQuery, connectionId, {
+      topK: 10,
+      expandHops: 1,
+    });
+    return {
+      success: true,
+      data: retrieval.documents.map((d) => ({
+        level: d.level,
+        table_name: d.tableName,
+        content: d.content,
+        provenance: d.provenance,
+      })),
+      relevantTables: retrieval.relevantTables,
+      relationshipContext: retrieval.relationshipContext,
+      contextString: retrieval.contextString,
+    };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { success: false, error: message };
+  }
 }
 
 function extractSqlFromResponse(text: string): string {
-    const codeBlockMatch = text.match(/```(?:sql|postgresql)?\s*([\s\S]*?)```/i);
-    if (codeBlockMatch) return codeBlockMatch[1].trim();
-    const selectMatch = text.match(/((?:WITH|SELECT)[\s\S]+)/i);
-    return selectMatch ? selectMatch[1].trim() : text.trim();
+  const codeBlockMatch = text.match(/```(?:sql|postgresql|postgres|mysql|snowflake)?\s*([\s\S]*?)```/i);
+  if (codeBlockMatch) return codeBlockMatch[1].trim();
+  const selectMatch = text.match(/((?:WITH|SELECT)[\s\S]+)/i);
+  return selectMatch ? selectMatch[1].trim() : text.trim();
 }
 
 export async function textToSqlAction(userQuestion: string, connectionId: string) {
-    try {
-        const contextResult = await getRelevantTables(userQuestion, connectionId);
-
-        if (!contextResult.success) {
-            return { success: false, error: contextResult.error || "Failed to fetch schema context." };
-        }
-        if (!contextResult.data || contextResult.data.length === 0) {
-            return { success: false, error: "Could not find relevant schema context. Sync your tables first." };
-        }
-
-        const contextString = contextResult.data
-            .map((c: any) => c.content)
-            .join("\n");
-
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.1-flash-lite",
-            systemInstruction: `You are a PostgreSQL expert. Given schema context, write precise read-only SQL queries.
-Rules:
-- Only generate SELECT or WITH queries (read-only).
-- Always append LIMIT 100 unless the user asks for a specific count/limit.
-- Use correct table and column names from the schema.
-- Return a brief explanation (1-2 sentences) followed by a PostgreSQL code block.`
-        });
-
-        const prompt = `
-SCHEMA CONTEXT:
-${contextString}
-
-USER QUESTION:
-${userQuestion}
-
-Respond with:
-1. A short explanation of what the query does.
-2. A PostgreSQL code block with the SQL.`;
-
-        const result = await model.generateContent(prompt);
-        const fullText = result.response.text();
-        const sql = extractSqlFromResponse(fullText);
-        const explanation = fullText.replace(/```[\s\S]*?```/g, "").trim();
-
-        return { success: true, data: { sql, explanation, raw: fullText } };
-    } catch (e: any) {
-        console.error("Text-to-SQL Error:", e);
-        return { success: false, error: e.message };
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
+
+    const snapshot = await loadStoredSnapshot(resolved.id);
+    const retrieval = await retrieveDatabaseContext(userQuestion, resolved.id, {
+      topK: 14,
+      expandHops: 1,
+    });
+
+    if (!retrieval.contextString) {
+      return {
+        success: false,
+        error: "Could not find relevant schema context. Scan and sync your tables first.",
+      };
+    }
+
+    const dialectLabel =
+      resolved.dialect === "mysql"
+        ? "MySQL"
+        : resolved.dialect === "snowflake"
+          ? "Snowflake SQL"
+          : "PostgreSQL";
+
+    const model = genAI.getGenerativeModel({
+      model: getPrimaryGeminiModel(),
+      systemInstruction: `You are a ${dialectLabel} expert. Generate precise, read-only SQL from metadata ONLY (no row-level values exist).
+
+Rules:
+- Only generate SELECT or WITH queries (strictly read-only).
+- Use ONLY exact schema, table, and column names present in the retrieved metadata.
+- Always append LIMIT 100 unless the user explicitly asks for a smaller limit or single aggregate.
+- Do NOT invent tables, columns, or example filter values. If information is missing, explain clearly.
+- Return a concise explanation (1-2 sentences) followed by a SQL code block.`,
+    });
+
+    const prompt = `${retrieval.contextString}\n\nUSER QUESTION:\n${userQuestion}\n\nRespond with:\n1. A short explanation of how the query works.\n2. A ${dialectLabel} code block with the SQL.`;
+
+    const result = await model.generateContent(prompt);
+    const fullText = result.response.text();
+    const rawSql = extractSqlFromResponse(fullText);
+    const explanation = fullText.replace(/```[\s\S]*?```/g, "").trim();
+
+    // Schema-grounded safety & table existence validation BEFORE execution
+    const validation = validateSqlAgainstSnapshot(rawSql, snapshot, resolved.dialect, 100);
+
+    return {
+      success: true,
+      data: {
+        sql: validation.valid ? validation.safeSql : rawSql,
+        explanation,
+        raw: fullText,
+        dialect: resolved.dialect,
+        relevantTables: retrieval.relevantTables,
+        validation,
+      },
+    };
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error("Text-to-SQL Error:", e);
+    return { success: false, error: message };
+  }
 }
 
 export async function askAiAction(userQuestion: string, connectionId: string, userId?: string) {
-    try {
-        let contextString = "";
-
-        // 1. Try Qdrant vector search first
-        const contextResult = await getRelevantTables(userQuestion, connectionId);
-
-        if (contextResult.success && contextResult.data && contextResult.data.length > 0) {
-            contextString = contextResult.data.map((c: any) => c.content).join("\n");
-        } else {
-            // 2. Fallback: pull live schema directly from the DB (no sync required)
-            console.log("[askAiAction] Qdrant empty — falling back to live schema inspection.");
-            const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
-            let uri = FALLBACK_URI;
-            if (connectionId !== "demo-neon-db" && userId) {
-                const { getConnectionStringById: getUri } = await import("./db");
-                uri = (await getUri(connectionId, userId)) || FALLBACK_URI;
-            }
-            const metaResult = await getDatabaseMetadata(uri);
-            if (!metaResult.success || !metaResult.data) {
-                return { success: false, error: "Could not load schema context. Try syncing the connection first." };
-            }
-            const tableMap: Record<string, string[]> = {};
-            metaResult.data.schema.forEach((col: any) => {
-                const t = col.table_name;
-                if (!tableMap[t]) tableMap[t] = [];
-                tableMap[t].push(`${col.column_name} (${col.data_type})`);
-            });
-            contextString = Object.entries(tableMap)
-                .map(([table, cols]) => `Table "${table}" contains columns: ${cols.join(", ")}.`)
-                .join("\n");
-        }
-
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.1-flash-lite",
-            systemInstruction: `You are a database expert and data analyst. Given a schema context, answer the user's question clearly.
-            If the question asks for SQL, write a precise read-only SELECT query with LIMIT 100.
-            If the question is analytical, provide a concise business-level answer.
-            CRITICAL: Large dataset detected (500k+ rows). Always append 'LIMIT 100' to SELECT statements to prevent timeouts.`
-        });
-
-        const prompt = `
-SCHEMA CONTEXT:
-${contextString}
-
-USER QUESTION:
-${userQuestion}
-
-TASK:
-Answer the question. If SQL is needed, return a PostgreSQL code block with LIMIT 100.
-        `;
-
-        const result = await model.generateContent(prompt);
-        return { success: true, answer: result.response.text() };
-
-    } catch (e: any) {
-        console.error("AI Action Error:", e);
-        return { success: false, error: e.message };
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
+
+    const retrieval = await retrieveDatabaseContext(userQuestion, resolved.id, {
+      topK: 12,
+      expandHops: 1,
+    });
+
+    if (!retrieval.contextString) {
+      return {
+        success: false,
+        error: "Could not load schema context. Please scan and sync the connection first.",
+      };
+    }
+
+    const model = genAI.getGenerativeModel({
+      model: getPrimaryGeminiModel(),
+      systemInstruction: `You are DataLens AI, a database intelligence assistant operating in Zero-Row Privacy Mode.
+You receive ONLY structural schema metadata (never raw row values).
+- Reference exact table and column names.
+- Distinguish verified DB facts from AI-inferred descriptions.
+- If SQL is requested, generate a read-only SELECT/WITH query with LIMIT 100.
+- Admit clearly when the metadata is insufficient.`,
+    });
+
+    const prompt = `${retrieval.contextString}\n\nUSER QUESTION:\n${userQuestion}`;
+    const result = await model.generateContent(prompt);
+    return { success: true, answer: result.response.text() };
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error("AI Action Error:", e);
+    return { success: false, error: message };
+  }
 }
 
-export async function getOrGenerateBusinessReport(connectionId: string, userId: string) {
-    if (!connectionId) return { success: false, error: "Connection ID required." };
+/**
+ * Generates an executive report backed strictly by DETERMINISTIC quality checks.
+ * Never allows the LLM to invent quality issues.
+ */
+export async function getOrGenerateBusinessReport(connectionId: string, _userId: string) {
+  if (!connectionId) return { success: false, error: "Connection ID required." };
+
+  try {
+    const snapshot = await loadStoredSnapshot(connectionId);
+    if (!snapshot || snapshot.tables.length === 0) {
+      // Serve cached legacy report if canonical snapshot isn't populated yet
+      const [cached] = await db
+        .select()
+        .from(schemaKnowledge)
+        .where(
+          and(
+            eq(schemaKnowledge.connectionId, connectionId),
+            eq(schemaKnowledge.entityName, "__business_report__")
+          )
+        )
+        .limit(1);
+      if (cached) {
+        try {
+          return { success: true, data: JSON.parse(cached.markdownContent) };
+        } catch {
+          // ignore invalid JSON
+        }
+      }
+      return { success: false, error: "No metadata found. Please scan/sync tables first." };
+    }
+
+    // 1. Deterministic evidence-backed quality audit (zero LLM hallucination)
+    const qualityReport = analyzeSchemaQuality(snapshot);
+
+    // Persist deterministic findings cleanly for this connection
     try {
-        const [cached] = await db
-            .select()
-            .from(schemaKnowledge)
-            .where(
-                and(
-                    eq(schemaKnowledge.connectionId, connectionId),
-                    eq(schemaKnowledge.entityName, "__business_report__")
-                )
-            )
-            .limit(1);
-        if (cached) {
-            try {
-                const parsed = JSON.parse(cached.markdownContent);
-                return { success: true, data: parsed };
-            } catch (err) {
-            }
-        }
-        const dbEntities = await db
-            .select()
-            .from(entities)
-            .where(eq(entities.connectionId, connectionId));
-        if (dbEntities.length === 0) {
-            return { success: false, error: "No metadata found. Please SYNC AI first." };
-        }
-        const entityIds = dbEntities.map(e => e.id);
-        const dbFields = await db
-            .select()
-            .from(fields)
-            .where(inArray(fields.entityId, entityIds));
-        const connString = await getConnectionStringById(connectionId, userId);
-        let rowCounts: Record<string, number> = {};
-        let relationsCount = 0;
-        let dbMetadataResult = null;
-        if (connString) {
-            dbMetadataResult = await getDatabaseMetadata(connString);
-            if (dbMetadataResult.success && dbMetadataResult.data) {
-                const counts = dbMetadataResult.data.counts || [];
-                counts.forEach((c: any) => {
-                    rowCounts[c.table_name || c.TABLE_NAME] = parseInt(c.row_count || c.ROW_COUNT || 0);
-                });
-                const schema = dbMetadataResult.data.schema || [];
-                const seenFks = new Set();
-                schema.forEach((col: any) => {
-                    if (col.is_foreign_key && col.foreign_table_name) {
-                        seenFks.add(`${col.table_name}->${col.foreign_table_name}`);
-                    }
-                });
-                relationsCount = seenFks.size;
-            }
-        }
-        const tableCount = dbEntities.length;
-        const columnCount = dbFields.length;
-        const totalRows = Object.values(rowCounts).reduce((a, b) => a + b, 0);
-        const piiKeywords = ["email", "phone", "ssn", "address", "password", "card", "cvv", "mobile", "secret", "token"];
-        const piiColumns = dbFields.filter(f =>
-            piiKeywords.some(kw => f.name.toLowerCase().includes(kw))
+      await db.delete(qualityFindings).where(eq(qualityFindings.connectionId, connectionId));
+      if (qualityReport.findings.length > 0) {
+        await db.insert(qualityFindings).values(
+          qualityReport.findings.map((f) => ({
+            connectionId,
+            ruleCode: f.ruleCode,
+            severity: f.severity,
+            schemaName: f.schemaName,
+            tableName: f.tableName,
+            columnName: f.columnName,
+            title: f.title,
+            evidence: f.evidence,
+            remediation: f.remediation,
+            status: "open",
+          }))
         );
-        const piiCount = piiColumns.length;
-        const schemaSummary = dbEntities.map(entity => {
-            const tableFields = dbFields.filter(f => f.entityId === entity.id);
-            const columnsStr = tableFields.map(f => `${f.name} (${f.type}${f.isNullable ? '' : ' NOT NULL'}${f.isPrimaryKey ? ' PK' : ''})`).join(", ");
-            const rows = rowCounts[entity.name] || 0;
-            return `Table "${entity.name}" (${rows} rows): [${columnsStr}]`;
-        }).join("\n");
-        const systemPrompt = `You are a senior enterprise data architect and data quality auditor.
-Your task is to analyze the provided database schema metadata and generate a comprehensive Business Report in JSON format.
+      }
+    } catch {
+      // Best-effort persistence
+    }
 
-The JSON response MUST exactly match the following structure:
+    // 2. Ask Gemini ONLY for concise executive narrative (domain + overview + recommendations)
+    const schemaSummary = snapshot.tables
+      .map((t) => {
+        const cols = t.columns.map((c) => `${c.name} (${c.dataType})`).join(", ");
+        return `${t.schema}.${t.name} [${t.type}, ~${t.rowCount ?? 0} rows]: ${cols}`;
+      })
+      .join("\n");
+
+    let domain = `${snapshot.dialect.toUpperCase()} Database`;
+    let overview = `Structured database with ${snapshot.stats.tableCount} tables, ${snapshot.stats.columnCount} columns, and ${snapshot.stats.relationshipCount} verified relationships.`;
+    let keyFindings: string[] = qualityReport.findings.slice(0, 4).map((f) => f.title);
+    let recommendations: string[] = qualityReport.findings.slice(0, 4).map((f) => f.remediation);
+    let dataGovernance = `Detected ${qualityReport.piiColumnCount} column(s) requiring PII/security review. Zero row-level data is exposed to AI pipelines.`;
+    let overallAssessment = `Structural Health Score: ${qualityReport.healthScore}% (Grade ${qualityReport.grade}) based on ${qualityReport.findings.length} deterministic metadata checks.`;
+
+    try {
+      const model = genAI.getGenerativeModel({
+        model: getPrimaryGeminiModel(),
+        systemInstruction: `You are an enterprise data architect summarizing a database schema from metadata ONLY (no row data).
+Do NOT invent quality issues. Return strict JSON only:
 {
-  "domain": "string (e.g. Music Retail / Digital Media, eCommerce, etc.)",
-  "overview": "string (1-2 sentences overview of the database purpose)",
-  "keyFindings": ["string", "string", "string", "string"],
-  "recommendations": ["string", "string", "string", "string"],
-  "dataGovernance": "string (governance paragraph addressing PII, security, access control)",
-  "overallAssessment": "string (one-sentence overall assessment of the database state)",
-  "healthScore": number (health score percentage between 50 and 100),
-  "qualityIssues": [
-    {
-      "severity": "critical" or "warning",
-      "table": "string (table name)",
-      "column": "string (column name)",
-      "issue": "string (short description of the issue, e.g. Column 'Company' has 83.05% null values)",
-      "suggestion": "string (remediation suggestion, e.g. Consider making 'Company' NOT NULL or implementing a default value strategy.)"
+  "domain": "concise domain label",
+  "overview": "1-2 sentence overview",
+  "keyFindings": ["up to 4 concise findings grounded in the provided counts/issues"],
+  "recommendations": ["up to 4 concise remediation priorities"],
+  "dataGovernance": "concise PII & zero-row privacy governance summary",
+  "overallAssessment": "1-sentence assessment"
+}`,
+      });
+      const prompt = `SCHEMA METADATA:\n${schemaSummary}\n\nDETERMINISTIC QUALITY SUMMARY:\n${JSON.stringify({
+        healthScore: qualityReport.healthScore,
+        grade: qualityReport.grade,
+        criticalCount: qualityReport.criticalCount,
+        warningCount: qualityReport.warningCount,
+        infoCount: qualityReport.infoCount,
+        piiColumnCount: qualityReport.piiColumnCount,
+        topFindings: qualityReport.findings.slice(0, 8).map((f) => `[${f.severity}] ${f.title}`),
+      })}`;
+      const res = await model.generateContent(prompt);
+      const clean = res.response.text().replace(/```(?:json)?/gi, "").trim();
+      const parsed = JSON.parse(clean);
+      domain = parsed.domain || domain;
+      overview = parsed.overview || overview;
+      if (Array.isArray(parsed.keyFindings) && parsed.keyFindings.length > 0) keyFindings = parsed.keyFindings;
+      if (Array.isArray(parsed.recommendations) && parsed.recommendations.length > 0) recommendations = parsed.recommendations;
+      dataGovernance = parsed.dataGovernance || dataGovernance;
+      overallAssessment = parsed.overallAssessment || overallAssessment;
+    } catch {
+      // Deterministic fallback above already has grounded findings
     }
-  ]
-}
 
-Strict Rules:
-- Output valid JSON only. Do NOT include markdown code blocks like \`\`\`json.
-- No commentary or additional keys.
-- Estimate realistic quality issues based on schema patterns (e.g. missing primary keys, columns with names like 'Company' or 'Fax' or 'Composer' having warnings if they are nullable, table names without relationships, or fields representing passwords that should be protected).`;
+    const report = {
+      domain,
+      overview,
+      keyFindings,
+      recommendations,
+      dataGovernance,
+      overallAssessment,
+      healthScore: qualityReport.healthScore,
+      grade: qualityReport.grade,
+      tableCount: snapshot.stats.tableCount + snapshot.stats.viewCount,
+      columnCount: snapshot.stats.columnCount,
+      totalRows: snapshot.stats.totalEstimatedRows,
+      piiCount: qualityReport.piiColumnCount,
+      relationsCount: snapshot.stats.relationshipCount,
+      qualityIssues: qualityReport.findings.map((f) => ({
+        severity: f.severity === "critical" ? "critical" : "warning",
+        ruleCode: f.ruleCode,
+        table: `${f.schemaName}.${f.tableName}`,
+        column: f.columnName ?? "—",
+        issue: f.title,
+        suggestion: f.remediation,
+        evidence: f.evidence,
+      })),
+    };
 
-        const prompt = `Analyze this database schema and generate the Business Report JSON:\n\n${schemaSummary}`;
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.1-flash-lite",
-            systemInstruction: systemPrompt
-        });
-        const result = await model.generateContent(prompt);
-        let textResult = result.response.text();
-        textResult = textResult.replace(/```(?:json)?/gi, "").trim();
-        const parsedReport = JSON.parse(textResult);
-        parsedReport.tableCount = tableCount;
-        parsedReport.columnCount = columnCount;
-        parsedReport.totalRows = totalRows;
-        parsedReport.piiCount = piiCount;
-        parsedReport.relationsCount = relationsCount;
-        const criticalCount = parsedReport.qualityIssues.filter((q: any) => q.severity === "critical").length;
-        const warningCount = parsedReport.qualityIssues.filter((q: any) => q.severity === "warning").length;
-        const calculatedHealth = Math.max(50, Math.min(100, 100 - (criticalCount * 4) - (warningCount * 1.5)));
-        parsedReport.healthScore = parseFloat(calculatedHealth.toFixed(1));
-        await db
-            .insert(schemaKnowledge)
-            .values({
-                connectionId: connectionId,
-                entityName: "__business_report__",
-                markdownContent: JSON.stringify(parsedReport),
-                updatedAt: new Date()
-            })
-            .onConflictDoUpdate({
-                target: [schemaKnowledge.connectionId, schemaKnowledge.entityName],
-                set: { markdownContent: JSON.stringify(parsedReport), updatedAt: new Date() }
-            });
-        return { success: true, data: parsedReport };
-    } catch (error: any) {
-        console.error("Failed to get or generate business report:", error);
-        return { success: false, error: error.message };
-    }
+    await db
+      .insert(schemaKnowledge)
+      .values({
+        connectionId,
+        entityName: "__business_report__",
+        markdownContent: JSON.stringify(report),
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [schemaKnowledge.connectionId, schemaKnowledge.entityName],
+        set: { markdownContent: JSON.stringify(report), updatedAt: new Date() },
+      });
+
+    return { success: true, data: report };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Failed to get or generate business report:", error);
+    return { success: false, error: message };
+  }
 }
 
 export async function analyzeQueryResultsAction(userQuestion: string, sql: string, dataSample: any[]) {
-    try {
-        const model = genAI.getGenerativeModel({
-            model: "gemini-3.1-flash-lite",
-            systemInstruction: `You are a data analyst. Given a user question, the SQL query used, and a small sample of the JSON results, provide a brief business insight (1-3 sentences) and recommend the best visualization type.
-Respond in strict JSON format:
-{
-  "insight": "string",
-  "recommendedChart": "bar" | "pie" | "line",
-  "labelKey": "string (the column name to use for X-axis or Pie slices)",
-  "valueKey": "string (the column name to use for Y-axis or Pie values)"
-}`
-        });
+  try {
+    // Privacy guardrail: NEVER send raw row values to AI.
+    // Summarize only structural shape (row count + column names + inferred value types).
+    const rowCount = Array.isArray(dataSample) ? dataSample.length : 0;
+    const firstRow =
+      rowCount > 0 && dataSample[0] && typeof dataSample[0] === "object" ? dataSample[0] : {};
+    const columnProfile = Object.entries(firstRow).map(([col, val]) => ({
+      column: col,
+      inferredType:
+        val === null
+          ? "null"
+          : typeof val === "number"
+            ? "number"
+            : typeof val === "boolean"
+              ? "boolean"
+              : "string",
+    }));
 
-        const prompt = `USER QUESTION: ${userQuestion}\nSQL: ${sql}\nDATA SAMPLE (first 5 rows): ${JSON.stringify(dataSample.slice(0, 5))}`;
-        const result = await model.generateContent(prompt);
-        let textResult = result.response.text();
-        textResult = textResult.replace(/```(?:json)?/gi, "").trim();
-        return { success: true, data: JSON.parse(textResult) };
-    } catch (e: any) {
-        console.error("AI Analysis Error:", e);
-        return { success: false, error: e.message };
-    }
+    const model = genAI.getGenerativeModel({
+      model: getPrimaryGeminiModel(),
+      systemInstruction: `You are a data analyst recommending chart visualizations WITHOUT seeing raw row values (zero-row privacy mode).
+Given the user question, SQL query, row count, and column types only, respond in strict JSON:
+{
+  "insight": "1-2 sentence explanation of what this query measures and how to read the chart.",
+  "recommendedChart": "bar" | "pie" | "line",
+  "labelKey": "string (best categorical/temporal column name from columnProfile)",
+  "valueKey": "string (best numeric column name from columnProfile)"
+}`,
+    });
+
+    const prompt = `USER QUESTION: ${userQuestion}\nSQL: ${sql}\nRESULT SHAPE: ${JSON.stringify({ rowCount, columnProfile })}`;
+    const result = await model.generateContent(prompt);
+    const textResult = result.response.text().replace(/```(?:json)?/gi, "").trim();
+    return { success: true, data: JSON.parse(textResult) };
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error("AI Analysis Error:", e);
+    return { success: false, error: message };
+  }
 }

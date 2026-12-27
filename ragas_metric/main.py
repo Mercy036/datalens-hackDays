@@ -55,7 +55,7 @@ def main():
     eval_llm = ChatGroq(
         temperature=0, 
         groq_api_key=groq_api_key, 
-        model_name="llama-3.3-70b-versatile"
+        model_name="openai/gpt-oss-20b"
     )
 
     # Use local HuggingFace embeddings for Ragas evaluation metrics (e.g. answer_relevancy)

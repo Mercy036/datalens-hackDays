@@ -134,7 +134,10 @@ export default function StudioClient({ connectionId }: { connectionId?: string }
     if (res.success && res.data) {
       setSqlText(res.data.sql);
       setExplanation(res.data.explanation);
-      await runQuery(res.data.sql);
+      // Display generated SQL for inspection/editing before execution (explicit authorization)
+      if (res.data.validation && !res.data.validation.valid) {
+        setError(`Validation warning: ${res.data.validation.errors.join(" ")}`);
+      }
     } else {
       setError(res.error || "Failed to generate SQL.");
     }

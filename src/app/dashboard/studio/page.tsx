@@ -32,7 +32,7 @@ export default function StudioIndexPage() {
       <div className="flex-1 flex items-center justify-center p-8">
         <Card className="w-[760px] p-6">
           <h2 className="text-lg font-bold mb-2">Choose a database to use in Studio</h2>
-          <p className="text-sm text-muted-foreground mb-4">Select a connection — we'll open the Studio scoped to that database.</p>
+          <p className="text-sm text-muted-foreground mb-4">Select a connection — we&apos;ll open the Studio scoped to that database.</p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {connections.length === 0 ? (
               <div className="p-4 text-sm text-muted-foreground">Loading connections...</div>

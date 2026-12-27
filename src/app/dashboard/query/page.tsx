@@ -91,8 +91,8 @@ LIMIT 10;`);
       if (isDropQuery) {
         // Run quality check to amplify risk
         const tableNameMatch = trimmedSql.match(/DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)/i);
-        if (tableNameMatch?.[1]) {
-          const qual = await getDataQualityMetrics(tableNameMatch[1], selectedConn, session?.user?.id!);
+        if (tableNameMatch?.[1] && session?.user?.id) {
+          const qual = await getDataQualityMetrics(tableNameMatch[1], selectedConn, session.user.id);
           if (qual.success && qual.data.health.score < 70) {
             currentRisk = "HIGH";
             setError(`CASCADE RISK AMPLIFIED: Table ${tableNameMatch[1]} has low health score (${qual.data.health.score}). Proceed with extreme caution.`);
@@ -122,8 +122,9 @@ LIMIT 10;`);
   };
 
   const fetchQualityMetrics = async (tableName: string) => {
+    if (!session?.user?.id) return;
     setIsAnalyzingQuality(true);
-    const res = await getDataQualityMetrics(tableName, selectedConn, session?.user?.id!);
+    const res = await getDataQualityMetrics(tableName, selectedConn, session.user.id);
     if (res.success) {
       setQualityResults(res.data);
     }

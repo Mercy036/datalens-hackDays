@@ -1,0 +1,672 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Sparkles,
+  RefreshCw,
+  ShieldCheck,
+  Loader2,
+  Trash2,
+  SlidersHorizontal,
+  X,
+  Plus,
+  LayoutGrid,
+  AlertCircle,
+  Cpu,
+  CheckCircle2,
+  TrendingUp,
+  PieChart,
+  GitFork,
+  Table2,
+  Gauge,
+  RotateCcw,
+} from "lucide-react";
+import {
+  deleteDashboardAction,
+  executeDashboardWidgetsBatchAction,
+  generateDashboardFromPromptAction,
+  getOrCreateDefaultDashboardAction,
+  rebuildDefaultDashboardAction,
+  type WidgetExecutionResult,
+} from "@/src/actions/dashboardAgent";
+import type {
+  DashboardSection,
+  DashboardWidgetSpec,
+  FilterValueMap,
+  SavedDashboardDTO,
+} from "@/src/lib/intelligence/dashboard-types";
+import { DashboardChartCard } from "./DashboardChartCard";
+import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
+import { Button } from "@/src/components/ui/button";
+import { cn } from "@/src/lib/utils";
+
+const PROMPT_SUGGESTIONS = [
+  "Full executive & analytical suite covering every table and relationship",
+  "Deep-dive revenue, numeric sums, averages, and monthly growth trends",
+  "Cross-table foreign key join rankings & entity comparisons",
+  "Correlation scatter plots, radar profiles & operational distributions",
+];
+
+const SECTION_META: Record<
+  DashboardSection,
+  { label: string; desc: string; icon: React.ComponentType<{ className?: string }> }
+> = {
+  kpis: {
+    label: "Key Metrics",
+    desc: "Live record counts, numeric sums/averages, and distinct linked entities across every business table",
+    icon: Gauge,
+  },
+  trends: {
+    label: "Trends & Time Series",
+    desc: "Monthly volume area charts, line trends, and composed volume-vs-measure timelines",
+    icon: TrendingUp,
+  },
+  breakdowns: {
+    label: "Distributions & Breakdowns",
+    desc: "Record volume comparisons, category donuts, and measure-by-segment bar charts",
+    icon: PieChart,
+  },
+  relationships: {
+    label: "Relationships & Correlations",
+    desc: "Cross-table foreign-key JOIN rankings, numeric scatter correlations, and radar profiles",
+    icon: GitFork,
+  },
+  snapshots: {
+    label: "Record Snapshots",
+    desc: "Latest non-sensitive entries (passwords, tokens, emails, and phones excluded)",
+    icon: Table2,
+  },
+};
+
+const SECTION_ORDER: DashboardSection[] = [
+  "kpis",
+  "trends",
+  "breakdowns",
+  "relationships",
+  "snapshots",
+];
+
+function inferSection(w: DashboardWidgetSpec): DashboardSection {
+  if (w.section) return w.section;
+  if (w.type === "kpi") return "kpis";
+  if (w.type === "area" || w.type === "line" || w.type === "composed") return "trends";
+  if (w.type === "pie" || w.type === "bar") return "breakdowns";
+  if (w.type === "scatter" || w.type === "radar") return "relationships";
+  return "snapshots";
+}
+
+export function AiDashboardWorkspace({
+  connectionId,
+  connectionName,
+}: {
+  connectionId: string;
+  connectionName?: string;
+}) {
+  const [dashboards, setDashboards] = useState<SavedDashboardDTO[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [rebuilding, setRebuilding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [prompt, setPrompt] = useState("");
+  const [filterValues, setFilterValues] = useState<FilterValueMap>({});
+  const [sectionFilter, setSectionFilter] = useState<DashboardSection | "all">("all");
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
+  const [batchLoading, setBatchLoading] = useState(false);
+
+  const loadDashboards = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getOrCreateDefaultDashboardAction(connectionId);
+      if (!res.success || !res.data) {
+        setError(res.error || "Unable to load AI dashboard for this database.");
+        setDashboards([]);
+        setActiveId(null);
+      } else {
+        const list = res.all && res.all.length > 0 ? res.all : [res.data];
+        setDashboards(list);
+        setActiveId(res.data.id);
+        setFilterValues({});
+        setSectionFilter("all");
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to initialize dashboard.");
+    } finally {
+      setLoading(false);
+    }
+  }, [connectionId]);
+
+  useEffect(() => {
+    loadDashboards();
+  }, [loadDashboards]);
+
+  const activeDashboard = dashboards.find((d) => d.id === activeId) ?? dashboards[0] ?? null;
+  const activeFiltersJson = useMemo(() => JSON.stringify(filterValues), [filterValues]);
+
+  // Execute ALL widget queries in ONE batched server action call on ONE pooled DB connection
+  useEffect(() => {
+    if (!activeDashboard) {
+      setWidgetResults({});
+      setBatchLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBatchLoading(true);
+    executeDashboardWidgetsBatchAction(connectionId, activeDashboard.spec.widgets, filterValues)
+      .then((res) => {
+        if (cancelled) return;
+        setWidgetResults(res.results ?? {});
+        if (!res.success && res.error) {
+          setError(res.error);
+        }
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : "Failed to load dashboard metrics.");
+      })
+      .finally(() => {
+        if (!cancelled) setBatchLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionId, activeDashboard?.id, activeDashboard?.updatedAt, activeFiltersJson, refreshTick]);
+
+  const groupedSections = useMemo(() => {
+    if (!activeDashboard) return [];
+    const buckets: Record<DashboardSection, DashboardWidgetSpec[]> = {
+      kpis: [],
+      trends: [],
+      breakdowns: [],
+      relationships: [],
+      snapshots: [],
+    };
+    for (const w of activeDashboard.spec.widgets) {
+      buckets[inferSection(w)].push(w);
+    }
+    return SECTION_ORDER.filter((sec) => buckets[sec].length > 0).map((sec) => ({
+      id: sec,
+      meta: SECTION_META[sec],
+      widgets: buckets[sec],
+    }));
+  }, [activeDashboard]);
+
+  const visibleSections = useMemo(
+    () =>
+      sectionFilter === "all"
+        ? groupedSections
+        : groupedSections.filter((s) => s.id === sectionFilter),
+    [groupedSections, sectionFilter]
+  );
+
+  const handleGenerate = async (e?: React.FormEvent, presetPrompt?: string) => {
+    e?.preventDefault();
+    const targetPrompt = (presetPrompt ?? prompt).trim();
+    if (!targetPrompt || generating) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await generateDashboardFromPromptAction(connectionId, targetPrompt);
+      if (!res.success || !res.data) {
+        setError(res.error || "Could not generate dashboard.");
+      } else {
+        setDashboards((prev) => [res.data!, ...prev]);
+        setActiveId(res.data.id);
+        setFilterValues({});
+        setSectionFilter("all");
+        setPrompt("");
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Dashboard agent error.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleRebuildFull = async () => {
+    if (rebuilding) return;
+    setRebuilding(true);
+    setError(null);
+    try {
+      const res = await rebuildDefaultDashboardAction(connectionId);
+      if (!res.success || !res.data) {
+        setError(res.error || "Failed to rebuild comprehensive dashboard.");
+      } else {
+        setDashboards((prev) => {
+          const exists = prev.some((d) => d.id === res.data!.id);
+          return exists
+            ? prev.map((d) => (d.id === res.data!.id ? res.data! : d))
+            : [res.data!, ...prev];
+        });
+        setActiveId(res.data.id);
+        setFilterValues({});
+        setSectionFilter("all");
+        setRefreshTick((t) => t + 1);
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Rebuild failed.");
+    } finally {
+      setRebuilding(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    const res = await deleteDashboardAction(connectionId, id);
+    if (res.success) {
+      setDashboards((prev) => {
+        const next = prev.filter((d) => d.id !== id);
+        if (activeId === id) {
+          setActiveId(next[0]?.id ?? null);
+          setFilterValues({});
+        }
+        return next;
+      });
+    }
+  };
+
+  const hasActiveFilters = Object.values(filterValues).some(
+    (fv) => Boolean(fv.from || fv.to || (fv.value && fv.value.trim()))
+  );
+
+  const updateFilter = (filterId: string, patch: Partial<{ from: string; to: string; value: string }>) => {
+    setFilterValues((prev) => ({
+      ...prev,
+      [filterId]: { ...(prev[filterId] ?? {}), ...patch },
+    }));
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Apple-grade Prompt Builder Surface */}
+      <div className="rounded-2xl border border-border/60 bg-card/60 backdrop-blur-xl p-5 sm:p-6 shadow-[0_4px_24px_-12px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+              <Sparkles className="w-4 h-4 text-primary" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                  AI Dashboard Architect
+                </h2>
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                  <ShieldCheck className="w-3 h-3" />
+                  Zero-Row Privacy
+                </span>
+                {activeDashboard && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border/60 tabular-nums">
+                    {activeDashboard.spec.widgets.length} insights
+                    {activeDashboard.spec.filters.length > 0 && ` · ${activeDashboard.spec.filters.length} filters`}
+                  </span>
+                )}
+                <InfoTip label="The AI agent reads ONLY your Data Dictionary (tables, columns, types, PK/FK, descriptions) to pick chart tools and write validated read-only SQL blueprints. Raw rows go directly from your database to your browser and are never sent to AI." />
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {connectionName ? `${connectionName} · ` : ""}
+                Unrestricted insight discovery across all 9 chart tools (KPI, area, line, composed, bar, pie, scatter, radar, table)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ActionTooltip label="Re-scan metadata and rebuild ALL deterministic insights across every table & relationship">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleRebuildFull}
+                disabled={rebuilding || loading}
+                className="h-8 rounded-full text-xs gap-1.5"
+              >
+                <RotateCcw className={cn("w-3.5 h-3.5", rebuilding && "animate-spin")} />
+                {rebuilding ? "Rebuilding…" : "Rebuild All"}
+              </Button>
+            </ActionTooltip>
+
+            <ActionTooltip label="Re-run every chart query on the active dashboard">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRefreshTick((t) => t + 1)}
+                disabled={loading || !activeDashboard}
+                className="h-8 rounded-full text-xs gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </Button>
+            </ActionTooltip>
+          </div>
+        </div>
+
+        <form onSubmit={handleGenerate} className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <input
+              type="text"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              disabled={generating}
+              placeholder="Ask the AI agent to build any custom dashboard (e.g., 'Complete revenue, FK join rankings & correlations')…"
+              className="w-full h-11 rounded-xl border border-border/70 bg-background/80 pl-4 pr-4 text-sm placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/40 transition-all"
+            />
+          </div>
+          <ActionTooltip label="Ask the AI Dashboard Agent to design and save an unrestricted multi-section dashboard from your Data Dictionary">
+            <Button
+              type="submit"
+              disabled={generating || !prompt.trim()}
+              className="h-11 px-5 rounded-xl gap-2 shrink-0 font-medium shadow-sm"
+            >
+              {generating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Architecting…
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  Build Dashboard
+                </>
+              )}
+            </Button>
+          </ActionTooltip>
+        </form>
+
+        {/* Starter chips */}
+        <div className="flex flex-wrap items-center gap-2 mt-3">
+          {PROMPT_SUGGESTIONS.map((s) => (
+            <ActionTooltip key={s} label="Generate this custom dashboard using schema metadata only">
+              <button
+                type="button"
+                disabled={generating}
+                onClick={() => handleGenerate(undefined, s)}
+                className="text-[11px] px-3 py-1 rounded-full border border-border/60 bg-secondary/40 hover:bg-secondary hover:border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+              >
+                {s}
+              </button>
+            </ActionTooltip>
+          ))}
+        </div>
+      </div>
+
+      {/* Error banner */}
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="flex-1">{error}</span>
+          <button type="button" onClick={() => setError(null)} className="opacity-70 hover:opacity-100">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Saved Dashboard Switcher Pills */}
+      {dashboards.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {dashboards.map((d) => {
+              const isActive = d.id === activeDashboard?.id;
+              return (
+                <div
+                  key={d.id}
+                  className={cn(
+                    "group inline-flex items-center gap-1.5 rounded-full border pl-3 pr-2 py-1.5 text-xs transition-all cursor-pointer",
+                    isActive
+                      ? "bg-foreground text-background border-foreground font-medium shadow-sm"
+                      : "bg-card/60 text-muted-foreground border-border/60 hover:text-foreground hover:border-border"
+                  )}
+                  onClick={() => {
+                    setActiveId(d.id);
+                    setFilterValues({});
+                    setSectionFilter("all");
+                  }}
+                >
+                  <LayoutGrid className="w-3 h-3 shrink-0 opacity-75" />
+                  <span className="max-w-[210px] truncate">{d.title}</span>
+                  <span
+                    className={cn(
+                      "text-[10px] tabular-nums px-1.5 rounded-full",
+                      isActive ? "bg-background/15 text-background" : "bg-secondary text-muted-foreground"
+                    )}
+                  >
+                    {d.spec.widgets.length}
+                  </span>
+                  {d.spec.generatedBy === "deterministic" ? (
+                    <ActionTooltip label="Auto-generated deterministically from schema metadata">
+                      <CheckCircle2 className={cn("w-3 h-3 shrink-0", isActive ? "text-emerald-400" : "text-emerald-500/80")} />
+                    </ActionTooltip>
+                  ) : (
+                    <ActionTooltip label="Built by AI Dashboard Agent using validated SQL blueprints">
+                      <Cpu className={cn("w-3 h-3 shrink-0", isActive ? "text-sky-300" : "text-primary/80")} />
+                    </ActionTooltip>
+                  )}
+                  {!d.isDefault && (
+                    <ActionTooltip label="Delete this custom dashboard">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDelete(d.id);
+                        }}
+                        className={cn(
+                          "ml-0.5 p-0.5 rounded-full transition-colors",
+                          isActive
+                            ? "hover:bg-background/20 text-background/70 hover:text-background"
+                            : "hover:bg-destructive/15 text-muted-foreground/60 hover:text-destructive"
+                        )}
+                        aria-label={`Delete ${d.title}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </ActionTooltip>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {activeDashboard && (
+            <p className="text-xs text-muted-foreground hidden 2xl:block truncate max-w-lg">
+              {activeDashboard.description}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Section Focus Bar + Global Filter Bar */}
+      {activeDashboard && (
+        <div className="space-y-2.5">
+          {groupedSections.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSectionFilter("all")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full border transition-all",
+                  sectionFilter === "all"
+                    ? "bg-primary/10 text-primary border-primary/30 font-medium"
+                    : "bg-card/40 text-muted-foreground border-border/60 hover:text-foreground hover:border-border"
+                )}
+              >
+                All Sections
+                <span className="text-[10px] opacity-75 tabular-nums">
+                  {activeDashboard.spec.widgets.length}
+                </span>
+              </button>
+              {groupedSections.map((sec) => {
+                const Icon = sec.meta.icon;
+                const active = sectionFilter === sec.id;
+                return (
+                  <ActionTooltip key={sec.id} label={sec.meta.desc}>
+                    <button
+                      type="button"
+                      onClick={() => setSectionFilter(sec.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full border transition-all",
+                        active
+                          ? "bg-primary/10 text-primary border-primary/30 font-medium"
+                          : "bg-card/40 text-muted-foreground border-border/60 hover:text-foreground hover:border-border"
+                      )}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {sec.meta.label}
+                      <span className="text-[10px] opacity-75 tabular-nums">
+                        {sec.widgets.length}
+                      </span>
+                    </button>
+                  </ActionTooltip>
+                );
+              })}
+            </div>
+          )}
+
+          {activeDashboard.spec.filters.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border/50 bg-card/40 px-4 py-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground mr-1">
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Filters
+                <InfoTip label="Filter values are injected strictly as parameterized SQL bindings ($1/$2 or ?) directly into matching widgets." />
+              </div>
+
+              {activeDashboard.spec.filters.map((f) => {
+                const val = filterValues[f.id] ?? {};
+                if (f.type === "date_range") {
+                  return (
+                    <div key={f.id} className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-muted-foreground capitalize">{f.label.replace(/_/g, " ")}:</span>
+                      <input
+                        type="date"
+                        value={val.from ?? ""}
+                        onChange={(e) => updateFilter(f.id, { from: e.target.value })}
+                        className="h-8 rounded-lg border border-border/70 bg-background/80 px-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary/40"
+                        aria-label={`${f.label} start date`}
+                      />
+                      <span className="text-muted-foreground/60">–</span>
+                      <input
+                        type="date"
+                        value={val.to ?? ""}
+                        onChange={(e) => updateFilter(f.id, { to: e.target.value })}
+                        className="h-8 rounded-lg border border-border/70 bg-background/80 px-2 text-xs focus:outline-none focus:ring-1 focus:ring-primary/40"
+                        aria-label={`${f.label} end date`}
+                      />
+                    </div>
+                  );
+                }
+
+                if (f.type === "select" && f.options && f.options.length > 0) {
+                  return (
+                    <div key={f.id} className="flex items-center gap-1.5 text-xs">
+                      <span className="text-muted-foreground capitalize">{f.label}:</span>
+                      <select
+                        value={val.value ?? ""}
+                        onChange={(e) => updateFilter(f.id, { value: e.target.value })}
+                        className="h-8 rounded-lg border border-border/70 bg-background/80 px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary/40"
+                      >
+                        <option value="">All</option>
+                        {f.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={f.id} className="flex items-center gap-1.5 text-xs">
+                    <span className="text-muted-foreground capitalize">{f.label}:</span>
+                    <input
+                      type="text"
+                      value={val.value ?? ""}
+                      onChange={(e) => updateFilter(f.id, { value: e.target.value })}
+                      placeholder="Filter…"
+                      className="h-8 w-28 rounded-lg border border-border/70 bg-background/80 px-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary/40"
+                    />
+                  </div>
+                );
+              })}
+
+              {hasActiveFilters && (
+                <ActionTooltip label="Reset all dashboard filters">
+                  <button
+                    type="button"
+                    onClick={() => setFilterValues({})}
+                    className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                </ActionTooltip>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sectioned Widget Grids */}
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 1, 1, 1, 2, 2, 2, 2].map((span, idx) => (
+            <div
+              key={idx}
+              className={cn(
+                "rounded-2xl border border-border/50 bg-card/40 p-5 animate-pulse",
+                span === 2 ? "lg:col-span-2 h-72" : "lg:col-span-1 h-32"
+              )}
+            />
+          ))}
+        </div>
+      ) : activeDashboard ? (
+        <div className="space-y-9">
+          {visibleSections.map((sec) => {
+            const Icon = sec.meta.icon;
+            return (
+              <section key={sec.id} className="space-y-3.5">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div className="flex items-center gap-2">
+                    <div className="w-6 h-6 rounded-lg bg-secondary/80 border border-border/60 flex items-center justify-center">
+                      <Icon className="w-3.5 h-3.5 text-primary" />
+                    </div>
+                    <h3 className="text-sm font-semibold tracking-tight text-foreground">
+                      {sec.meta.label}
+                    </h3>
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-secondary/70 text-muted-foreground tabular-nums">
+                      {sec.widgets.length}
+                    </span>
+                    <InfoTip label={sec.meta.desc} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {sec.widgets.map((widget) => (
+                    <DashboardChartCard
+                      key={`${activeDashboard.id}-${widget.id}`}
+                      connectionId={connectionId}
+                      widget={widget}
+                      filterValues={filterValues}
+                      prefetched={widgetResults[widget.id]}
+                      batchLoading={batchLoading}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-dashed border-border/70 py-16 text-center px-6">
+          <LayoutGrid className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
+          <p className="text-sm font-medium text-foreground">No dashboard ready yet</p>
+          <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
+            Connect a database or use the prompt box above to generate an interactive dashboard from your Data Dictionary.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

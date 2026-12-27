@@ -49,4 +49,8 @@ vscode-extension/dist/
 !.cursor/mcp.json
 !.cursor/mcp.json.example
 
+# python bytecode
+__pycache__/
+*.pyc
+
 /data

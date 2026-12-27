@@ -34,7 +34,7 @@ export async function chatWithSchema(
         },
         { role: "user", content: query },
       ],
-      model: "llama-3.3-70b-versatile",
+      model: "openai/gpt-oss-20b",
       temperature: 0.2,
       max_tokens: 1500,
     });

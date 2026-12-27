@@ -1,274 +1,149 @@
 "use server";
 
 import { db } from "../db";
-import { connections } from "../db/schema";
+import { auditLogs, connections } from "../db/schema";
 import { revalidatePath } from "next/cache";
 import { eq, and, sql, count, ne, inArray } from "drizzle-orm";
+import {
+  decryptCredential,
+  encryptCredential,
+  fingerprintCredential,
+  redactUri,
+} from "@/src/lib/security/credentials";
+import {
+  resolveAuthorizedConnection,
+  toSafeConnectionDTO,
+  type SafeConnectionDTO,
+} from "@/src/lib/security/connections";
+import {
+  DEFAULT_QUERY_TIMEOUT_MS,
+  DEFAULT_ROW_LIMIT,
+  enforceRowLimit,
+  quoteIdentifier,
+  quoteQualifiedTable,
+  validateReadOnlySql,
+} from "@/src/lib/security/sql-safety";
+import {
+  detectDialect,
+  scanDatabase,
+  snapshotToLegacyMetadata,
+} from "@/src/lib/intelligence/scanner";
+import {
+  classifyConnectionEnvironment,
+  getMySQLDriverOptions,
+  getPostgresDriverOptions,
+} from "@/src/lib/security/network";
 
 // --- Lazy Loader Helpers (Prevents Client-Side Bundle Errors) ---
-const getPostgres = async () => (await import('postgres')).default;
-const getMySQL = async () => (await import('mysql2/promise')).default;
-const getSnowflake = async () => (await import('snowflake-sdk')).default;
+const getPostgres = async () => (await import("postgres")).default;
+const getMySQL = async () => (await import("mysql2/promise")).default;
+const getSnowflake = async () => (await import("snowflake-sdk")).default;
 
-async function executeQuery(uri: string, sqlText: string) {
-  if (uri.startsWith('postgres')) {
-    const postgres = await getPostgres();
-    const sqlConnection = postgres(uri, { max: 1 });
-    try {
-      return await sqlConnection.unsafe(sqlText);
-    } finally {
-      await sqlConnection.end();
-    }
+async function recordAuditLog(entry: {
+  userId?: string | null;
+  connectionId?: string | null;
+  action: string;
+  status: "success" | "blocked" | "error";
+  details?: Record<string, unknown>;
+  durationMs?: number;
+}) {
+  try {
+    await db.insert(auditLogs).values({
+      userId: entry.userId ?? null,
+      connectionId: entry.connectionId ?? null,
+      action: entry.action,
+      status: entry.status,
+      details: entry.details ?? null,
+      durationMs: entry.durationMs ?? null,
+    });
+  } catch {
+    // Best-effort until audit_logs migration is applied in all environments
   }
-  return [];
 }
 
 export async function getDatabaseMetadata(connectionString: string) {
   const uri = connectionString?.trim();
-  if (!uri) return { success: false, error: "Connection string is required." };
+  if (!uri) return { success: false as const, error: "Connection string is required." };
 
-  if (uri.startsWith('postgres')) {
-    const postgres = await getPostgres();
-    const sqlConnection = postgres(uri, { max: 1, connect_timeout: 10 });
-    try {
-      const schemaInfo = await sqlConnection`
-        SELECT 
-            c.table_name, 
-            c.column_name, 
-            c.data_type,
-            c.is_nullable,
-            CASE WHEN pk.column_name IS NOT NULL THEN true ELSE false END AS is_primary_key,
-            CASE WHEN fk.column_name IS NOT NULL THEN true ELSE false END AS is_foreign_key,
-            fk.foreign_table_name,
-            fk.foreign_column_name
-        FROM information_schema.columns c
-        LEFT JOIN (
-            SELECT kcu.table_name, kcu.column_name
-            FROM information_schema.table_constraints tco
-            JOIN information_schema.key_column_usage kcu 
-              ON kcu.constraint_name = tco.constraint_name 
-             AND kcu.constraint_schema = tco.constraint_schema
-            WHERE tco.constraint_type = 'PRIMARY KEY' AND tco.table_schema = 'public'
-        ) pk ON c.table_name = pk.table_name AND c.column_name = pk.column_name
-        LEFT JOIN (
-             SELECT
-                tc.table_name, kcu.column_name,
-                ccu.table_name AS foreign_table_name,
-                ccu.column_name AS foreign_column_name
-            FROM information_schema.table_constraints AS tc
-            JOIN information_schema.key_column_usage AS kcu
-              ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-            JOIN information_schema.constraint_column_usage AS ccu
-              ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-            WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'
-        ) fk ON c.table_name = fk.table_name AND c.column_name = fk.column_name
-        WHERE c.table_schema = 'public'
-        ORDER BY c.table_name, c.ordinal_position;
-      `;
-      const counts = await sqlConnection`
-        SELECT relname AS table_name, n_live_tup AS row_count 
-        FROM pg_stat_user_tables;
-      `;
-      return { success: true, data: { schema: schemaInfo, counts: counts } };
-    } catch (error: any) {
-      return { success: false, error: `Postgres Error: ${error.message}` };
-    } finally {
-      await sqlConnection.end();
-    }
+  const result = await scanDatabase("ad-hoc", uri, { includePolymorphic: false });
+  if (!result.success) {
+    return { success: false as const, error: result.error };
   }
 
-  if (uri.startsWith('mysql')) {
-    const mysql = await getMySQL();
-    let connection;
-    try {
-      connection = await mysql.createConnection(uri);
-      const [schemaInfo]: any = await connection.execute(`
-        SELECT TABLE_NAME as table_name, COLUMN_NAME as column_name, DATA_TYPE as data_type
-        FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-        ORDER BY table_name, ordinal_position;
-      `);
-      const [counts]: any = await connection.execute(`
-        SELECT TABLE_NAME as table_name, TABLE_ROWS as row_count
-        FROM information_schema.tables
-        WHERE table_schema = DATABASE();
-      `);
-      return { success: true, data: { schema: schemaInfo, counts: counts } };
-    } catch (error: any) {
-      return { success: false, error: `MySQL Error: ${error.message}` };
-    } finally {
-      if (connection) await connection.end();
-    }
-  }
-
-  if (uri.startsWith('snowflake')) {
-    const snowflake = await getSnowflake();
-    try {
-      const url = new URL(uri);
-      const connection = snowflake.createConnection({
-        account: url.hostname,
-        username: decodeURIComponent(url.username),
-        password: decodeURIComponent(url.password),
-        database: url.pathname.split('/')[1],
-        schema: url.pathname.split('/')[2] || 'PUBLIC',
-        warehouse: url.searchParams.get('warehouse') || undefined
-      });
-
-      const connect = () => new Promise((res, rej) => connection.connect((err, conn) => err ? rej(err) : res(conn)));
-      const execute = (sqlText: string) => new Promise((res, rej) => {
-        connection.execute({ sqlText, complete: (err, stmt, rows) => err ? rej(err) : res(rows) });
-      });
-
-      await connect();
-      const schemaInfo: any = await execute(`SELECT table_name, column_name, data_type FROM information_schema.columns ORDER BY table_name`);
-      const counts: any = await execute(`SELECT table_name, row_count FROM information_schema.tables`);
-
-      return { success: true, data: { schema: schemaInfo, counts: counts } };
-    } catch (error: any) {
-      return { success: false, error: `Snowflake Error: ${error.message}` };
-    }
-  }
-
-  return { success: false, error: "Unsupported provider." };
+  const { schema, counts } = snapshotToLegacyMetadata(result.snapshot);
+  return { success: true as const, data: { schema, counts, snapshot: result.snapshot } };
 }
 
 export async function getDatabaseRelations(uri: string) {
-  try {
-    const metadata = await getDatabaseMetadata(uri);
-    if (!metadata.success || !metadata.data) {
-      return { success: false, error: metadata.error || "Failed to load database schema metadata." };
-    }
+  const trimmed = uri?.trim();
+  if (!trimmed) return { success: false as const, error: "Connection string is required." };
 
-    const relQuery = `
-      SELECT
-          tc.table_name AS source_table, 
-          kcu.column_name AS source_column, 
-          ccu.table_name AS target_table,
-          ccu.column_name AS target_column,
-          EXISTS (
-              SELECT 1 
-              FROM information_schema.table_constraints AS tc2
-              JOIN information_schema.key_column_usage AS kcu2
-                ON tc2.constraint_name = kcu2.constraint_name AND tc2.table_schema = kcu2.table_schema
-              WHERE tc2.table_name = tc.table_name 
-                AND kcu2.column_name = kcu.column_name 
-                AND tc2.constraint_type IN ('PRIMARY KEY', 'UNIQUE')
-          ) AS is_unique
-      FROM 
-          information_schema.table_constraints AS tc 
-          JOIN information_schema.key_column_usage AS kcu
-            ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-          JOIN information_schema.constraint_column_usage AS ccu
-            ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = ccu.table_schema
-      WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public';
-    `;
-
-    const relations = await executeQuery(uri, relQuery);
-
-    const schema = metadata.data.schema as any[];
-    const tableCols: Record<string, string[]> = {};
-    const tableColObjects: Record<string, any[]> = {};
-    schema.forEach((col: any) => {
-      const t = col.table_name || col.TABLE_NAME;
-      const c = col.column_name || col.COLUMN_NAME;
-      if (!tableCols[t]) {
-        tableCols[t] = [];
-        tableColObjects[t] = [];
-      }
-      tableCols[t].push(c);
-      tableColObjects[t].push(col);
-    });
-
-    const activeTables = Object.keys(tableCols);
-    const polyRelations: any[] = [];
-    
-    const isNameMatch = (tableName: string, typeValue: string) => {
-      const t = tableName.toLowerCase().replace(/[^a-z0-9]/g, "");
-      const v = typeValue.toLowerCase().replace(/[^a-z0-9]/g, "");
-      return t === v || t === v + "s" || t === v + "es" || v === t + "s" || v === t + "es" || t.includes(v) || v.includes(t);
-    };
-
-    for (const [tableName, cols] of Object.entries(tableCols)) {
-      const typeCols = cols.filter(c => c.endsWith('_type'));
-      for (const typeCol of typeCols) {
-        const prefix = typeCol.substring(0, typeCol.length - 5);
-        const idCol = `${prefix}_id`;
-        if (cols.includes(idCol)) {
-          try {
-            const distinctValsQuery = `
-              SELECT DISTINCT "${typeCol}" AS val 
-              FROM "${tableName}" 
-              WHERE "${typeCol}" IS NOT NULL AND "${typeCol}" != '';
-            `;
-            const distinctResult = await executeQuery(uri, distinctValsQuery);
-            const typeValues: string[] = distinctResult.map((r: any) => r.val || r.VAL || "");
-            const matchedTargets = new Set<string>();
-
-            for (const val of typeValues) {
-              if (!val) continue;
-              const matchTable = activeTables.find(t => isNameMatch(t, val));
-              if (matchTable) {
-                matchedTargets.add(matchTable);
-              }
-            }
-
-            for (const targetTable of matchedTargets) {
-              const targetCols = tableColObjects[targetTable] || [];
-              const targetPkCol = targetCols.find(c => c.is_primary_key || c.is_primary_key === 'true')?.column_name || 'id';
-
-              polyRelations.push({
-                source_table: tableName,
-                source_column: idCol,
-                target_table: targetTable,
-                target_column: targetPkCol,
-                relation_type: "polymorphic"
-              });
-            }
-
-            if (matchedTargets.size === 0) {
-              const fallbackTable = activeTables.find(t => isNameMatch(t, prefix));
-              if (fallbackTable) {
-                const targetCols = tableColObjects[fallbackTable] || [];
-                const targetPkCol = targetCols.find(c => c.is_primary_key || c.is_primary_key === 'true')?.column_name || 'id';
-                polyRelations.push({
-                  source_table: tableName,
-                  source_column: idCol,
-                  target_table: fallbackTable,
-                  target_column: targetPkCol,
-                  relation_type: "polymorphic"
-                });
-              }
-            }
-          } catch (err) {
-            console.error(`Error detecting polymorphic target values for ${tableName}.${typeCol}:`, err);
-          }
-        }
-      }
-    }
-
-    const finalRelations = relations.map((r: any) => ({
-      source_table: r.source_table,
-      source_column: r.source_column,
-      target_table: r.target_table,
-      target_column: r.target_column,
-      relation_type: r.is_unique === true || r.is_unique === 'true' || String(r.is_unique) === 'true' ? 'one_to_one' : 'one_to_many'
-    })).concat(polyRelations);
-
-    return { 
-      success: true, 
-      data: { 
-        schema: metadata.data.schema, 
-        relations: finalRelations 
-      } 
-    };
-  } catch (error: any) {
-    return { success: false, error: error.message };
+  const result = await scanDatabase("ad-hoc", trimmed, { includePolymorphic: true });
+  if (!result.success) {
+    return { success: false as const, error: result.error };
   }
+
+  const { schema, relations } = snapshotToLegacyMetadata(result.snapshot);
+  return { success: true as const, data: { schema, relations, snapshot: result.snapshot } };
+}
+
+// --- Safe connectionId-scoped Server Actions (never expose URIs to clients) ---
+
+export async function getConnectionMetadataAction(connectionId: string) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false as const, error: "Unauthorized or connection not found." };
+  }
+  return getDatabaseMetadata(resolved.uri);
+}
+
+export async function getConnectionRelationsAction(connectionId: string) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false as const, error: "Unauthorized or connection not found." };
+  }
+  return getDatabaseRelations(resolved.uri);
+}
+
+export async function getConnectionTableDetailsAction(
+  connectionId: string,
+  tableName: string
+) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false, error: "Unauthorized or connection not found." };
+  }
+  return getSingleTableDetails(resolved.uri, tableName);
+}
+
+export async function getConnectionTableRowsAction(
+  connectionId: string,
+  tableName: string,
+  page = 1,
+  pageSize = 50
+) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false, error: "Unauthorized or connection not found." };
+  }
+  return getTableRows(resolved.uri, tableName, page, pageSize);
+}
+
+export async function getConnectionTableQualityAction(
+  connectionId: string,
+  tableName: string,
+  columns: any[]
+) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false, error: "Unauthorized or connection not found." };
+  }
+  return getTableQuality(resolved.uri, tableName, columns);
 }
 
 export async function getTableDetails(connectionString: string, tableName: string) {
   const postgres = await getPostgres();
-  const sqlConnection = postgres(connectionString, { max: 1, connect_timeout: 10 });
+  const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
     const columns = await sqlConnection`
       SELECT column_name as name, data_type as type, is_nullable, column_default
@@ -285,8 +160,30 @@ export async function getTableDetails(connectionString: string, tableName: strin
 }
 
 export async function getSingleTableDetails(connectionString: string, tableName: string) {
+  const dialect = detectDialect(connectionString) ?? "postgres";
+  if (dialect !== "postgres") {
+    const scan = await scanDatabase("ad-hoc", connectionString);
+    if (!scan.success) return { success: false, error: scan.error };
+    const table = scan.snapshot.tables.find((t) => t.name === tableName);
+    if (!table) return { success: false, error: `Table "${tableName}" not found.` };
+    return {
+      success: true,
+      data: table.columns.map((c) => ({
+        table_name: table.name,
+        name: c.name,
+        type: c.dataType,
+        is_nullable: c.nullable ? "YES" : "NO",
+        column_default: c.defaultValue,
+        is_primary_key: c.isPrimaryKey,
+        is_foreign_key: c.isForeignKey,
+        foreign_table_name: c.references?.table ?? null,
+        foreign_column_name: c.references?.column ?? null,
+      })),
+    };
+  }
+
   const postgres = await getPostgres();
-  const sqlConnection = postgres(connectionString, { max: 1 });
+  const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
     const columns = await sqlConnection`
       SELECT 
@@ -331,13 +228,44 @@ export async function getSingleTableDetails(connectionString: string, tableName:
   }
 }
 
-export async function getTableRows(connectionString: string, tableName: string, page = 1, pageSize = 50) {
+export async function getTableRows(
+  connectionString: string,
+  tableName: string,
+  page = 1,
+  pageSize = 50
+) {
+  const safePage = Math.max(1, Math.floor(Number(page) || 1));
+  const safePageSize = Math.max(1, Math.min(200, Math.floor(Number(pageSize) || 50)));
+  const offset = (safePage - 1) * safePageSize;
+  const dialect = detectDialect(connectionString) ?? "postgres";
+
+  if (dialect === "mysql") {
+    const mysql = await getMySQL();
+    let connection;
+    try {
+      connection = await mysql.createConnection({ uri: connectionString, connectTimeout: 10_000 });
+      const quoted = quoteIdentifier(tableName, "mysql");
+      const [rows]: any = await connection.execute(
+        `SELECT * FROM ${quoted} LIMIT ? OFFSET ?`,
+        [safePageSize, offset]
+      );
+      return { success: true, data: JSON.parse(JSON.stringify(rows)) };
+    } catch (error: any) {
+      return { success: false, error: error.message };
+    } finally {
+      if (connection) await connection.end();
+    }
+  }
+
   const postgres = await getPostgres();
-  const sqlConnection = postgres(connectionString, { max: 1 });
-  const offset = (page - 1) * pageSize;
+  const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const data = await sqlConnection.unsafe(`SELECT * FROM ${tableName} LIMIT ${pageSize} OFFSET ${offset}`);
-    return { success: true, data };
+    const quoted = quoteIdentifier(tableName, "postgres");
+    const data = await sqlConnection.unsafe(
+      `SELECT * FROM ${quoted} LIMIT $1 OFFSET $2`,
+      [safePageSize, offset]
+    );
+    return { success: true, data: JSON.parse(JSON.stringify(data)) };
   } catch (error: any) {
     return { success: false, error: error.message };
   } finally {
@@ -347,10 +275,14 @@ export async function getTableRows(connectionString: string, tableName: string, 
 
 export const getDbInventory = async () => {
   try {
-    const tables = await db.execute(sql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`);
-    const columns = await db.execute(sql`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name`);
+    const tables = await db.execute(
+      sql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    );
+    const columns = await db.execute(
+      sql`SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' ORDER BY table_name`
+    );
     return { tables: tables.rows, columns: columns.rows };
-  } catch (error) {
+  } catch {
     throw new Error("Failed to fetch schema");
   }
 };
@@ -362,25 +294,25 @@ export const getConnectionStringById = async (id: string, userId: string) => {
       .from(connections)
       .where(and(eq(connections.id, id), eq(connections.userId, userId)))
       .limit(1);
-    return conn?.tableUri || null;
-  } catch (error) {
+    return conn?.tableUri ? decryptCredential(conn.tableUri) : null;
+  } catch {
     return null;
   }
 };
 
 export const getSchemaDocumentation = async (connectionId: string, userId: string) => {
   try {
-    const connString = await getConnectionStringById(connectionId, userId);
-    if (!connString) {
+    const resolved = await resolveAuthorizedConnection(connectionId, userId);
+    if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
 
-    const { schemaKnowledge } = await import('../db/schema');
+    const { schemaKnowledge } = await import("../db/schema");
     const docs = await db
       .select({
         tableName: schemaKnowledge.entityName,
         content: schemaKnowledge.markdownContent,
-        updatedAt: schemaKnowledge.updatedAt
+        updatedAt: schemaKnowledge.updatedAt,
       })
       .from(schemaKnowledge)
       .where(eq(schemaKnowledge.connectionId, connectionId))
@@ -400,21 +332,36 @@ export const saveConnection = async (values: {
   uri: string;
 }) => {
   try {
-    const [existingConn] = await db
-      .select({ id: connections.id })
+    const trimmedUri = values.uri.trim();
+    const fingerprint = fingerprintCredential(trimmedUri);
+
+    const existingConns = await db
+      .select({ id: connections.id, tableUri: connections.tableUri, uriFingerprint: connections.uriFingerprint })
       .from(connections)
-      .where(and(eq(connections.userId, values.userId), eq(connections.tableUri, values.uri)))
-      .limit(1);
+      .where(eq(connections.userId, values.userId));
 
-    if (existingConn) return { success: true, id: existingConn.id, alreadyExists: true };
+    const match = existingConns.find((c) => {
+      if (c.uriFingerprint && c.uriFingerprint === fingerprint) return true;
+      try {
+        return decryptCredential(c.tableUri) === trimmedUri;
+      } catch {
+        return false;
+      }
+    });
 
+    if (match) return { success: true, id: match.id, alreadyExists: true };
+
+    const encryptedUri = encryptCredential(trimmedUri);
+    const environment = classifyConnectionEnvironment(trimmedUri);
     const newId = crypto.randomUUID();
     await db.insert(connections).values({
       id: newId,
       userId: values.userId,
       name: values.name,
       provider: values.provider,
-      tableUri: values.uri,
+      environment,
+      tableUri: encryptedUri,
+      uriFingerprint: fingerprint,
     });
 
     revalidatePath("/dashboard");
@@ -425,10 +372,18 @@ export const saveConnection = async (values: {
   }
 };
 
-export const getUserConnections = async (userId: string) => {
+/**
+ * Returns safe connection DTOs without exposing raw or encrypted credentials.
+ */
+export const getUserConnections = async (
+  userId: string
+): Promise<{ success: boolean; data?: SafeConnectionDTO[]; error?: string }> => {
   try {
-    const userConns = await db.select().from(connections).where(eq(connections.userId, userId));
-    return { success: true, data: userConns };
+    const userConns = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.userId, userId));
+    return { success: true, data: userConns.map(toSafeConnectionDTO) };
   } catch (error: any) {
     return { success: false, error: error.message };
   }
@@ -436,7 +391,10 @@ export const getUserConnections = async (userId: string) => {
 
 export const getDashboardStats = async (userId: string) => {
   try {
-    const userConns = await db.select().from(connections).where(eq(connections.userId, userId));
+    const userConns = await db
+      .select()
+      .from(connections)
+      .where(eq(connections.userId, userId));
     const connIds = userConns.map((c) => c.id);
 
     let documentedTables = 0;
@@ -459,7 +417,7 @@ export const getDashboardStats = async (userId: string) => {
     return {
       success: true,
       data: {
-        connections: userConns,
+        connections: userConns.map(toSafeConnectionDTO),
         connectionCount: userConns.length,
         documentedTables,
         providerCount: providers.length,
@@ -471,36 +429,62 @@ export const getDashboardStats = async (userId: string) => {
   }
 };
 
-export async function getTableQuality(connectionString: string, tableName: string, columns: any[]) {
+export async function getTableQuality(
+  connectionString: string,
+  tableName: string,
+  columns: any[]
+) {
   const postgres = await getPostgres();
-  const sql = postgres(connectionString, { max: 1 });
+  const sqlConn = postgres(connectionString, { max: 1, connect_timeout: 10 });
 
   try {
-    const projections = columns.map(col => {
-      const name = col.column_name || col.name;
-      const type = (col.data_type || col.type).toLowerCase();
-      const isNumeric = ['integer', 'numeric', 'real', 'double precision', 'bigint', 'decimal'].some(t => type.includes(t));
+    const safeCols = columns.filter((col) => col && (col.column_name || col.name));
+    if (safeCols.length === 0) {
+      return { success: false, error: "No columns provided for quality audit." };
+    }
 
-      return `
-        COUNT("${name}") as "${name}_count",
-        COUNT(DISTINCT "${name}") as "${name}_unique"
-        ${isNumeric ? `, AVG("${name}")::float as "${name}_avg"` : ''}
+    const projections = safeCols
+      .map((col) => {
+        const name = String(col.column_name || col.name);
+        const quotedCol = quoteIdentifier(name, "postgres");
+        const countAlias = quoteIdentifier(`${name}_count`, "postgres");
+        const uniqueAlias = quoteIdentifier(`${name}_unique`, "postgres");
+        const avgAlias = quoteIdentifier(`${name}_avg`, "postgres");
+        const type = String(col.data_type || col.type || "").toLowerCase();
+        const isNumeric = [
+          "integer",
+          "numeric",
+          "real",
+          "double precision",
+          "bigint",
+          "decimal",
+          "smallint",
+        ].some((t) => type.includes(t));
+
+        return `
+        COUNT(${quotedCol}) as ${countAlias},
+        COUNT(DISTINCT ${quotedCol}) as ${uniqueAlias}
+        ${isNumeric ? `, AVG(${quotedCol})::float as ${avgAlias}` : ""}
       `;
-    }).join(', ');
+      })
+      .join(", ");
 
-    const [stats] = await sql.unsafe(`SELECT COUNT(*) as total_rows, ${projections} FROM ${tableName}`);
+    const quotedTable = quoteIdentifier(tableName, "postgres");
+    const [stats] = await sqlConn.unsafe(
+      `SELECT COUNT(*) as total_rows, ${projections} FROM ${quotedTable}`
+    );
 
-    const metrics = columns.map(col => {
-      const name = col.column_name || col.name;
-      const count = Number(stats[`${name}_count`]);
+    const metrics = safeCols.map((col) => {
+      const name = String(col.column_name || col.name);
+      const countVal = Number(stats[`${name}_count`]);
       const total = Number(stats.total_rows);
 
       return {
         column: name,
         type: col.data_type || col.type,
-        completeness: total > 0 ? (count / total) * 100 : 0,
+        completeness: total > 0 ? (countVal / total) * 100 : 0,
         uniqueness: total > 0 ? (Number(stats[`${name}_unique`]) / total) * 100 : 0,
-        avg: stats[`${name}_avg`] ?? null
+        avg: stats[`${name}_avg`] ?? null,
       };
     });
 
@@ -508,13 +492,16 @@ export async function getTableQuality(connectionString: string, tableName: strin
   } catch (e: any) {
     return { success: false, error: e.message };
   } finally {
-    await sql.end();
+    await sqlConn.end();
   }
 }
 
 export async function deleteConnection(connectionId: string, userId: string) {
   try {
-    const result = await db.delete(connections).where(and(eq(connections.id, connectionId), eq(connections.userId, userId))).returning({ deletedId: connections.id });
+    const result = await db
+      .delete(connections)
+      .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
+      .returning({ deletedId: connections.id });
     if (result.length === 0) return { success: false, error: "Unauthorized." };
     revalidatePath("/dashboard/connections");
     revalidatePath("/dashboard/tables");
@@ -525,51 +512,141 @@ export async function deleteConnection(connectionId: string, userId: string) {
   }
 }
 
-export async function updateConnectionName(connectionId: string, userId: string, newName: string) {
+export async function updateConnectionName(
+  connectionId: string,
+  userId: string,
+  newName: string
+) {
   try {
-    const result = await db.update(connections)
-      .set({ name: newName })
+    const result = await db
+      .update(connections)
+      .set({ name: newName, updatedAt: new Date() })
       .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
       .returning({ updatedId: connections.id });
-      
-    if (result.length === 0) return { success: false, error: "Unauthorized or connection not found." };
-    
+
+    if (result.length === 0)
+      return { success: false, error: "Unauthorized or connection not found." };
+
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/tables");
     revalidatePath("/dashboard/studio");
     revalidatePath("/dashboard/impact");
-    
+
     return { success: true };
   } catch (error: any) {
     return { success: false, error: error.message };
   }
 }
 
-export async function runCustomQuery(connectionId: string, userId: string | undefined, sqlText: string, params?: any[]) {
+export async function runCustomQuery(
+  connectionId: string,
+  userId: string | undefined,
+  sqlText: string,
+  params?: any[],
+  options: { maxRows?: number; timeoutMs?: number } = {}
+) {
+  const startedAt = Date.now();
   try {
-    const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
-    
-    let uri = "";
-    if (connectionId === "demo-neon-db" || !userId) {
-      uri = FALLBACK_URI;
-    } else {
-      uri = await getConnectionStringById(connectionId, userId) || FALLBACK_URI;
+    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
 
-    if (!uri) throw new Error("Connection not found");
+    // Server-side SQL safety validation (read-only + single-statement + forbidden functions)
+    const validation = validateReadOnlySql(sqlText, resolved.dialect);
+    if (!validation.valid) {
+      await recordAuditLog({
+        userId: resolved.userId,
+        connectionId: resolved.id,
+        action: "query.blocked",
+        status: "blocked",
+        details: { reason: validation.reason, sqlPreview: sqlText.slice(0, 200) },
+      });
+      return { success: false, error: `Security Policy: ${validation.reason}` };
+    }
 
-    if (uri.startsWith('postgres')) {
+    const maxRows = options.maxRows ?? DEFAULT_ROW_LIMIT;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
+    const limitedSql = enforceRowLimit(validation.normalizedSql, maxRows, resolved.dialect);
+
+    if (resolved.dialect === "postgres") {
       const postgres = await getPostgres();
-      const sqlConnection = postgres(uri, { max: 1 });
+      const sqlConnection = postgres(resolved.uri, getPostgresDriverOptions(resolved.uri, 10));
       try {
-        const result = await sqlConnection.unsafe(sqlText, params || []);
-        return { success: true, data: JSON.parse(JSON.stringify(result)) };
+        const result = await sqlConnection.begin("read only", async (tx) => {
+          await tx.unsafe(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+          return await tx.unsafe(limitedSql, params || []);
+        });
+        await recordAuditLog({
+          userId: resolved.userId,
+          connectionId: resolved.id,
+          action: "query.execute",
+          status: "success",
+          details: { dialect: "postgres", rowCount: result.length, sqlPreview: limitedSql.slice(0, 200) },
+          durationMs: Date.now() - startedAt,
+        });
+        return { success: true, data: JSON.parse(JSON.stringify(result)), appliedSql: limitedSql };
       } finally {
         await sqlConnection.end();
       }
     }
-    
-    return { success: false, error: "Only PostgreSQL is supported for custom queries at this time." };
+
+    if (resolved.dialect === "mysql") {
+      const mysql = await getMySQL();
+      let conn;
+      try {
+        conn = await mysql.createConnection(getMySQLDriverOptions(resolved.uri, 10_000));
+        await conn.execute(`SET SESSION MAX_EXECUTION_TIME = ${Math.floor(timeoutMs)}`).catch(() => {});
+        const [rows] = await conn.execute(limitedSql, params || []);
+        const data = JSON.parse(JSON.stringify(rows));
+        await recordAuditLog({
+          userId: resolved.userId,
+          connectionId: resolved.id,
+          action: "query.execute",
+          status: "success",
+          details: { dialect: "mysql", rowCount: Array.isArray(data) ? data.length : 0 },
+          durationMs: Date.now() - startedAt,
+        });
+        return { success: true, data, appliedSql: limitedSql };
+      } finally {
+        if (conn) await conn.end();
+      }
+    }
+
+    if (resolved.dialect === "snowflake") {
+      const snowflake = await getSnowflake();
+      const url = new URL(resolved.uri);
+      const connection = snowflake.createConnection({
+        account: url.hostname,
+        username: decodeURIComponent(url.username),
+        password: decodeURIComponent(url.password),
+        database: url.pathname.split("/")[1],
+        schema: url.pathname.split("/")[2] || "PUBLIC",
+        warehouse: url.searchParams.get("warehouse") || undefined,
+      });
+      await new Promise<void>((res, rej) => connection.connect((err) => (err ? rej(err) : res())));
+      try {
+        const rows = await new Promise<any[]>((res, rej) => {
+          connection.execute({
+            sqlText: limitedSql,
+            complete: (err, _stmt, data) => (err ? rej(err) : res((data as any[]) ?? [])),
+          });
+        });
+        await recordAuditLog({
+          userId: resolved.userId,
+          connectionId: resolved.id,
+          action: "query.execute",
+          status: "success",
+          details: { dialect: "snowflake", rowCount: rows.length },
+          durationMs: Date.now() - startedAt,
+        });
+        return { success: true, data: JSON.parse(JSON.stringify(rows)), appliedSql: limitedSql };
+      } finally {
+        await new Promise<void>((resolve) => connection.destroy(() => resolve()));
+      }
+    }
+
+    return { success: false, error: `Unsupported dialect: ${resolved.dialect}` };
   } catch (error: any) {
     return { success: false, error: error.message };
   }
@@ -585,19 +662,20 @@ export async function analyzeImpactAction(query: string) {
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-20b",
         messages: [
           {
             role: "system",
-            content: "Analyze the provided SQL query. Identify table relationships as a graph. Determine the 'depth' (number of joins/hops). Provide a JSON response: { \"depth\": number, \"relations\": [\"tableA -> tableB\"], \"impact\": \"description\" }"
+            content:
+              'Analyze the provided SQL query. Identify table relationships as a graph. Determine the \'depth\' (number of joins/hops). Provide a JSON response: { "depth": number, "relations": ["tableA -> tableB"], "impact": "description" }',
           },
-          { role: "user", content: query }
+          { role: "user", content: query },
         ],
-        response_format: { type: "json_object" }
+        response_format: { type: "json_object" },
       }),
     });
 
@@ -610,7 +688,7 @@ export async function analyzeImpactAction(query: string) {
     if (data.choices && data.choices.length > 0) {
       return { success: true, data: JSON.parse(data.choices[0].message.content) };
     }
-    
+
     return { success: false, error: "No analysis generated from Groq." };
   } catch (err: any) {
     console.error("Groq Analysis Failed", err);
@@ -618,164 +696,145 @@ export async function analyzeImpactAction(query: string) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// inspectConnectionSchema
-// Replaces scratch_inspect.ts & scratch_app_db.ts — runs live schema inspection
-// (tables, PK/FK metadata, row counts, sample rows) via the connection ID slug.
-// ---------------------------------------------------------------------------
 export async function inspectConnectionSchema(
   connectionId: string,
   userId?: string,
   options: { sampleRows?: number; includeSamples?: boolean } = {}
 ) {
-  const { sampleRows = 3, includeSamples = true } = options;
-  const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
+  const { sampleRows = 3, includeSamples = false } = options;
+  const safeSampleRows = Math.max(0, Math.min(10, Math.floor(sampleRows)));
 
   try {
-    // 1. Resolve the connection URI
-    let uri = "";
-    if (connectionId === "demo-neon-db" || !userId) {
-      uri = FALLBACK_URI;
-    } else {
-      uri = (await getConnectionStringById(connectionId, userId)) || FALLBACK_URI;
+    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
-    if (!uri) return { success: false, error: "Could not resolve connection URI." };
 
-    const postgres = await getPostgres();
-    const sql = postgres(uri, { max: 1, connect_timeout: 10 });
+    const scanResult = await scanDatabase(resolved.id, resolved.uri, {
+      includePolymorphic: false,
+    });
+    if (!scanResult.success) {
+      return { success: false, error: scanResult.error };
+    }
+
+    const { snapshot } = scanResult;
+    const tableDetails: Record<string, { rowCount: number; sample: any[]; columns: any[] }> = {};
+
+    let sqlConn: ReturnType<Awaited<ReturnType<typeof getPostgres>>> | null = null;
+    if (includeSamples && safeSampleRows > 0 && resolved.dialect === "postgres") {
+      const postgres = await getPostgres();
+      sqlConn = postgres(resolved.uri, { max: 1, connect_timeout: 10 });
+    }
 
     try {
-      // 2. All tables
-      const tables = await sql`
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
-        ORDER BY table_name;
-      `;
-
-      // 3. Full column metadata
-      const columns = await sql`
-        SELECT
-          table_name,
-          column_name,
-          data_type,
-          is_nullable,
-          column_default
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-        ORDER BY table_name, ordinal_position;
-      `;
-
-      // 4. PK + FK relationships
-      const pkFkInfo = await sql`
-        SELECT
-          tc.table_name AS source_table,
-          kcu.column_name AS source_column,
-          tc.constraint_type,
-          ccu.table_name AS target_table,
-          ccu.column_name AS target_column
-        FROM
-          information_schema.table_constraints AS tc
-          JOIN information_schema.key_column_usage AS kcu
-            ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
-          LEFT JOIN information_schema.constraint_column_usage AS ccu
-            ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-        WHERE tc.table_schema = 'public' AND tc.constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY')
-        ORDER BY tc.table_name, tc.constraint_type;
-      `;
-
-      // 5. Row counts + optional sample rows per table
-      const tableDetails: Record<string, { rowCount: number; sample: any[]; columns: any[] }> = {};
-
-      for (const t of tables) {
-        const name = t.table_name as string;
-        const [countRow] = await sql.unsafe(`SELECT COUNT(*) as row_count FROM "${name}"`);
-        const rowCount = Number(countRow.row_count);
-        const sample = includeSamples
-          ? await sql.unsafe(`SELECT * FROM "${name}" LIMIT ${sampleRows}`)
-          : [];
-        const tableCols = (columns as any[]).filter((c) => c.table_name === name);
-        tableDetails[name] = { rowCount, sample: JSON.parse(JSON.stringify(sample)), columns: tableCols };
+      for (const table of snapshot.tables) {
+        let sample: any[] = [];
+        if (sqlConn && includeSamples && safeSampleRows > 0) {
+          try {
+            const qTable = quoteQualifiedTable(table.schema, table.name, "postgres");
+            sample = JSON.parse(
+              JSON.stringify(await sqlConn.unsafe(`SELECT * FROM ${qTable} LIMIT $1`, [safeSampleRows]))
+            );
+          } catch {
+            sample = [];
+          }
+        }
+        tableDetails[table.name] = {
+          rowCount: table.rowCount ?? 0,
+          sample,
+          columns: table.columns.map((c) => ({
+            table_name: table.name,
+            column_name: c.name,
+            data_type: c.dataType,
+            is_nullable: c.nullable ? "YES" : "NO",
+            column_default: c.defaultValue,
+          })),
+        };
       }
-
-      return {
-        success: true,
-        data: {
-          connectionId,
-          uri: uri.replace(/:[^:@]+@/, ":***@"), // redact password
-          tableCount: tables.length,
-          tables: tables.map((t) => t.table_name),
-          pkFkRelationships: JSON.parse(JSON.stringify(pkFkInfo)),
-          tableDetails,
-        },
-      };
     } finally {
-      await sql.end();
+      if (sqlConn) await sqlConn.end();
     }
+
+    return {
+      success: true,
+      data: {
+        connectionId: resolved.id,
+        uri: redactUri(resolved.uri),
+        tableCount: snapshot.tables.length,
+        tables: snapshot.tables.map((t) => t.name),
+        pkFkRelationships: snapshot.relationships,
+        tableDetails,
+        snapshot,
+      },
+    };
   } catch (error: any) {
     console.error("[inspectConnectionSchema] Error:", error);
     return { success: false, error: error.message };
   }
 }
 
-export async function getSampleRowsAction(connectionId: string, tableName: string, userId?: string) {
-  const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
-  let uri = "";
-  if (connectionId === "demo-neon-db" || connectionId === "demo-mode" || !userId) {
-    uri = FALLBACK_URI;
-  } else {
-    uri = (await getConnectionStringById(connectionId, userId)) || FALLBACK_URI;
-  }
-  if (!uri) return { success: false, error: "Connection URI not found." };
+export async function getSampleRowsAction(
+  connectionId: string,
+  tableName: string,
+  userId?: string
+) {
+  const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+  if (!resolved) return { success: false, error: "Unauthorized or connection not found." };
 
-  if (uri.startsWith('postgres')) {
+  if (resolved.dialect === "postgres") {
     const postgres = await getPostgres();
-    const sqlConnection = postgres(uri, { max: 1 });
+    const sqlConnection = postgres(resolved.uri, { max: 1, connect_timeout: 10 });
     try {
-      const data = await sqlConnection.unsafe(`SELECT * FROM "${tableName}" LIMIT 2`);
+      const quoted = quoteIdentifier(tableName, "postgres");
+      const data = await sqlConnection.unsafe(`SELECT * FROM ${quoted} LIMIT 2`);
       return { success: true, data: JSON.parse(JSON.stringify(data)) };
     } catch (error: any) {
       return { success: false, error: error.message };
     } finally {
       await sqlConnection.end();
     }
-  } else if (uri.startsWith('mysql')) {
+  } else if (resolved.dialect === "mysql") {
     const mysql = await getMySQL();
     let connection;
     try {
-      connection = await mysql.createConnection(uri);
-      const [rows]: any = await connection.execute(`SELECT * FROM \`${tableName}\` LIMIT 2`);
-      return { success: true, data: rows };
+      connection = await mysql.createConnection({ uri: resolved.uri, connectTimeout: 10_000 });
+      const quoted = quoteIdentifier(tableName, "mysql");
+      const [rows]: any = await connection.execute(`SELECT * FROM ${quoted} LIMIT 2`);
+      return { success: true, data: JSON.parse(JSON.stringify(rows)) };
     } catch (error: any) {
       return { success: false, error: error.message };
     } finally {
       if (connection) await connection.end();
     }
-  } else if (uri.startsWith('snowflake')) {
+  } else if (resolved.dialect === "snowflake") {
     const snowflake = await getSnowflake();
     try {
-      const url = new URL(uri);
+      const url = new URL(resolved.uri);
       const connection = snowflake.createConnection({
         account: url.hostname,
         username: decodeURIComponent(url.username),
         password: decodeURIComponent(url.password),
-        database: url.pathname.split('/')[1],
-        schema: url.pathname.split('/')[2] || 'PUBLIC',
-        warehouse: url.searchParams.get('warehouse') || undefined
+        database: url.pathname.split("/")[1],
+        schema: url.pathname.split("/")[2] || "PUBLIC",
+        warehouse: url.searchParams.get("warehouse") || undefined,
       });
 
-      const connect = () => new Promise((res, rej) => connection.connect((err, conn) => err ? rej(err) : res(conn)));
-      const execute = (sqlText: string) => new Promise((res, rej) => {
-        connection.execute({ sqlText, complete: (err, stmt, rows) => err ? rej(err) : res(rows) });
-      });
-
-      await connect();
-      const rows: any = await execute(`SELECT * FROM "${tableName}" LIMIT 2`);
-      return { success: true, data: rows };
+      await new Promise<void>((res, rej) => connection.connect((err) => (err ? rej(err) : res())));
+      try {
+        const quoted = quoteIdentifier(tableName, "snowflake");
+        const rows: any = await new Promise((res, rej) => {
+          connection.execute({
+            sqlText: `SELECT * FROM ${quoted} LIMIT 2`,
+            complete: (err, _stmt, data) => (err ? rej(err) : res(data)),
+          });
+        });
+        return { success: true, data: rows };
+      } finally {
+        await new Promise<void>((resolve) => connection.destroy(() => resolve()));
+      }
     } catch (error: any) {
       return { success: false, error: error.message };
     }
   }
   return { success: false, error: "Unsupported database provider." };
 }
-

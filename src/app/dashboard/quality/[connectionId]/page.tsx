@@ -3,13 +3,11 @@
 import { useState, useEffect, use } from "react";
 import { useRouter } from "next/navigation";
 import DashboardLayout from "../../../../components/dashboard/DashboardLayout";
-import { getTableQuality, getUserConnections, getDatabaseMetadata, getConnectionStringById } from "../../../../actions/db";
+import { getConnectionTableQualityAction, getUserConnections, getConnectionMetadataAction } from "../../../../actions/db";
 import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
 import { Button } from "../../../../components/ui/button";
 import { Loader2, AlertTriangle, CheckCircle2, BarChart3, Sparkles, Database } from "lucide-react";
-
-const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
 
 export default function QualityDynamicPage({ params }: { params: Promise<{ connectionId: string }> }) {
   const { connectionId } = use(params);
@@ -40,16 +38,6 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
     fetchConns();
   }, [session]);
 
-  const getEffectiveUri = async (connId: string) => {
-    if (connId === DEMO_ID) return FALLBACK_URI;
-    if (session?.user?.id) {
-      const vaultUri = await getConnectionStringById(connId, session.user.id);
-      if (vaultUri) return vaultUri;
-    }
-    const conn = connections.find(c => c.id === connId);
-    return conn?.tableUri || null;
-  };
-
   // Fetch tables when connectionId or connections list updates
   useEffect(() => {
     const fetchTables = async () => {
@@ -61,10 +49,7 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
       setIsFetchingTables(true);
 
       try {
-        const uri = await getEffectiveUri(connectionId);
-        if (!uri) return;
-
-        const res = await getDatabaseMetadata(uri);
+        const res = await getConnectionMetadataAction(connectionId);
 
         if (res.success && res.data?.schema) {
           const schemaArray = res.data.schema;
@@ -102,10 +87,7 @@ export default function QualityDynamicPage({ params }: { params: Promise<{ conne
 
     setIsAnalyzing(true);
     try {
-      const uri = await getEffectiveUri(connectionId);
-      if (!uri) throw new Error("Connection URI not found");
-
-      const res = await getTableQuality(uri, selectedTable, tableObj.columns);
+      const res = await getConnectionTableQualityAction(connectionId, selectedTable, tableObj.columns);
       if (res.success) setQualityData(res.data);
     } catch (err) {
       console.error("Audit failed:", err);

@@ -1,401 +1,466 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
-import { Loader2, DatabaseZap, Send, Bot, User, AlertCircle, RefreshCw, Trash2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport, type UIMessage } from "ai";
+import Link from "next/link";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  DatabaseZap,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  User,
+  Wrench,
+} from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
-import { checkEmbeddingStatus, embedDocumentationData, chatWithSchema } from "@/src/actions/chat";
-// @ts-ignore
-import ReactMarkdown from "react-markdown";
-// @ts-ignore
-import remarkGfm from "remark-gfm";
-import { toast } from "sonner";
+import { Badge } from "@/src/components/ui/badge";
+import { checkEmbeddingStatus, embedDocumentationData } from "@/src/actions/chat";
+import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
-import {
-    HoverCard,
-    HoverCardContent,
-    HoverCardTrigger,
-} from "@/src/components/ui/hover-card";
-import Image from "next/image";
+const STARTER_PROMPTS = [
+  "Explain the overall database architecture and main tables.",
+  "Which tables have no primary key or unindexed foreign keys?",
+  "How are the core tables connected by foreign keys?",
+  "Write a safe read-only SQL query summarizing recent activity.",
+];
 
-interface Citation {
-    marker: number;
-    entity: string;
-    images: string[];
-    pks?: string[];
-    fks?: { column: string, references: string | null }[];
+function formatToolName(raw: string): string {
+  return raw
+    .replace(/^tool-/, "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-interface Message {
-    role: "user" | "ai";
-    content: string;
-    citations?: Citation[];
+function ToolActivityBadge({
+  toolName,
+  state,
+  output,
+}: {
+  toolName: string;
+  state: string;
+  output?: unknown;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isDone = state === "output-available";
+  const isError = state === "output-error";
+
+  return (
+    <div className="my-1.5 rounded-lg border border-border/70 bg-background/70 text-[11px] overflow-hidden">
+      <button
+        type="button"
+        onClick={() => isDone && setExpanded((prev) => !prev)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-muted/40 transition-colors"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isDone ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+          ) : isError ? (
+            <Wrench className="w-3.5 h-3.5 text-destructive shrink-0" />
+          ) : (
+            <Loader2 className="w-3.5 h-3.5 text-primary animate-spin shrink-0" />
+          )}
+          <span className="font-mono font-medium truncate">{formatToolName(toolName)}</span>
+        </div>
+        <div className="flex items-center gap-1 text-muted-foreground shrink-0">
+          <span>{isDone ? "metadata read" : isError ? "error" : "running..."}</span>
+          {isDone && (expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />)}
+        </div>
+      </button>
+      {expanded && output !== undefined && (
+        <pre className="p-2.5 border-t border-border/50 text-[10px] font-mono overflow-x-auto max-h-48 text-muted-foreground bg-muted/20">
+          {JSON.stringify(output, null, 2)}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function CodeBlock({
+  className,
+  children,
+  connectionId,
+}: {
+  className?: string;
+  children?: React.ReactNode;
+  connectionId: string;
+}) {
+  const code = String(children ?? "").replace(/\n$/, "");
+  const isSql = /language-sql/i.test(className ?? "");
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(code);
+    toast.success("Copied to clipboard");
+  };
+
+  if (!className) {
+    return (
+      <code className="px-1.5 py-0.5 rounded bg-muted font-mono text-[0.85em]">
+        {children}
+      </code>
+    );
+  }
+
+  return (
+    <div className="my-2 rounded-lg border border-border overflow-hidden bg-zinc-950 text-zinc-100">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[10px] text-zinc-400">
+        <span className="font-mono uppercase">{isSql ? "SQL (Read-Only)" : className.replace("language-", "")}</span>
+        <div className="flex items-center gap-2">
+          <ActionTooltip label="Copy this code snippet to your clipboard">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="flex items-center gap-1 hover:text-white transition-colors"
+            >
+              <Copy className="w-3 h-3" /> Copy
+            </button>
+          </ActionTooltip>
+          {isSql && (
+            <ActionTooltip label="Open SQL Studio to inspect, edit, and safely execute read-only SQL">
+              <Link
+                href={`/dashboard/studio/${encodeURIComponent(connectionId)}`}
+                className="flex items-center gap-1 text-emerald-400 hover:text-emerald-300 transition-colors"
+              >
+                <ExternalLink className="w-3 h-3" /> SQL Studio
+              </Link>
+            </ActionTooltip>
+          )}
+        </div>
+      </div>
+      <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
 }
 
 export function ChatTab({ connectionId }: { connectionId: string }) {
-    const [isEmbedded, setIsEmbedded] = useState<boolean | null>(null);
-    const [isEmbedding, setIsEmbedding] = useState(false);
-    const [embeddingStats, setEmbeddingStats] = useState({ total: 0, embeddedCount: 0 });
+  const STORAGE_KEY = `datalens_chat_agent_v2_${connectionId}`;
+  const [input, setInput] = useState("");
+  const [hasLoadedHistory, setHasLoadedHistory] = useState(false);
+  const [indexStatus, setIndexStatus] = useState<{
+    embedded: boolean;
+    total: number;
+    embeddedCount: number;
+  }>({ embedded: false, total: 0, embeddedCount: 0 });
+  const [isSyncingIndex, setIsSyncingIndex] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
-    const [messages, setMessages] = useState<Message[]>([]);
-    const [inputValue, setInputValue] = useState("");
-    const [isTyping, setIsTyping] = useState(false);
+  const { messages, sendMessage, status, setMessages, stop } = useChat({
+    transport: new DefaultChatTransport({
+      api: "/api/chat-agent",
+      body: { connectionId },
+    }),
+    onError: (err) => {
+      toast.error(err.message || "Chat agent encountered an error.");
+    },
+  });
 
-    // Auto-scroll handler
-    const scrollRef = useRef<HTMLDivElement>(null);
+  const isBusy = status === "submitted" || status === "streaming";
 
-    useEffect(() => {
-        if (scrollRef.current) {
-            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  // Check vector index status
+  const refreshIndexStatus = async () => {
+    const res = await checkEmbeddingStatus(connectionId);
+    setIndexStatus(res);
+  };
+
+  useEffect(() => {
+    refreshIndexStatus();
+  }, [connectionId]);
+
+  // Load persisted history per connection
+  useEffect(() => {
+    setHasLoadedHistory(false);
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setMessages(parsed as UIMessage[]);
         }
-    }, [messages, isTyping]);
-
-    const STORAGE_KEY = `chat_history_${connectionId}`;
-
-    // 1. Restore chat history on mount
-    useEffect(() => {
-        try {
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (saved) {
-                const parsed = JSON.parse(saved);
-                if (Array.isArray(parsed)) {
-                    setMessages(parsed);
-                }
-            } else {
-                setMessages([]); // Reset if no history for this connection
-            }
-        } catch (err) {
-            console.error("Failed to restore chat history:", err);
-            setMessages([]);
-        }
-    }, [connectionId]);
-
-    // 2. Automatically store chat messages in localStorage (limit to 50)
-    useEffect(() => {
-        if (messages.length === 0) return;
-
-        try {
-            const historyToSave = messages.slice(-50);
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(historyToSave));
-        } catch (err) {
-            console.error("Failed to save chat history:", err);
-        }
-    }, [messages, connectionId]);
-
-    // 3. Clear Chat function
-    const clearChat = () => {
-        try {
-            localStorage.removeItem(STORAGE_KEY);
-            setMessages([]);
-            toast.success("Chat history cleared.");
-        } catch (err) {
-            console.error("Failed to clear chat:", err);
-            toast.error("Failed to clear chat history.");
-        }
-    };
-
-    const checkStatus = async () => {
-        const status = await checkEmbeddingStatus(connectionId);
-        setIsEmbedded(status.embedded);
-        setEmbeddingStats({ total: status.total, embeddedCount: status.embeddedCount });
-    };
-
-    useEffect(() => {
-        checkStatus();
-    }, [connectionId]);
-
-    const handleEmbed = async () => {
-        setIsEmbedding(true);
-        toast.info("Starting documentation embedding via Mixedbread AI...");
-        const res = await embedDocumentationData(connectionId);
-
-        if (res.success) {
-            toast.success("Successfully generated high-dimensional embeddings and pushed to Qdrant!");
-            await checkStatus();
-        } else {
-            toast.error(res.error || "Failed to embed documentation.");
-        }
-        setIsEmbedding(false);
-    };
-
-    const handleSendMessage = async (e?: React.FormEvent) => {
-        if (e) e.preventDefault();
-
-        if (!inputValue.trim()) return;
-
-        const userMsg = inputValue.trim();
-        setInputValue("");
-        setMessages(prev => [...prev, { role: "user", content: userMsg }]);
-        setIsTyping(true);
-
-        // Format history for the AI, skipping the immediate last message since we push it manually
-        const chatHistory = messages.map(m => ({ role: m.role === "ai" ? "model" : "user", content: m.content }));
-
-        try {
-            const res = await chatWithSchema(userMsg, connectionId, chatHistory);
-
-            if (res.success && res.answer) {
-                setMessages(prev => [...prev, { role: "ai", content: res.answer, citations: res.citations }]);
-            } else {
-                toast.error(res.error || "Graph/LLM Inference failed.");
-                setMessages(prev => [...prev, { role: "ai", content: "⚠️ **Error**: Failed to complete inference sequence." }]);
-            }
-        } catch (err: any) {
-            toast.error("Network error during inference.");
-        } finally {
-            setIsTyping(false);
-        }
-    };
-
-    if (isEmbedded === null) {
-        return (
-            <div className="flex justify-center items-center py-20">
-                <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
-            </div>
-        );
+      } else {
+        setMessages([]);
+      }
+    } catch {
+      setMessages([]);
     }
+    setHasLoadedHistory(true);
+  }, [STORAGE_KEY, setMessages]);
 
-    if (!isEmbedded) {
-        return (
-            <div className="flex flex-col items-center justify-center py-24 bg-card border border-dashed rounded-xl mt-6">
-                <DatabaseZap className="w-12 h-12 text-blue-500 mb-4 opacity-80" />
-                <h3 className="text-xl font-bold mb-2 tracking-tight">AI Embeddings Required</h3>
-                <p className="text-sm text-muted-foreground text-center max-w-md mb-6 leading-relaxed">
-                    To chat with your schema, we must map your documentation into high-dimensional vector space using <strong className="text-foreground">Mixedbread AI</strong> and index it into <strong className="text-foreground">Qdrant</strong>.
-                    <br /><br />
-                    Currently {embeddingStats.embeddedCount} / {embeddingStats.total} tables embedded.
-                </p>
-                <Button
-                    onClick={handleEmbed}
-                    disabled={isEmbedding || embeddingStats.total === 0}
-                    className="gap-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow-md px-6"
-                >
-                    {isEmbedding ? <Loader2 className="w-4 h-4 animate-spin" /> : <DatabaseZap className="w-4 h-4" />}
-                    {isEmbedding ? "Embedding DB Docs..." : "Embed Documentation"}
-                </Button>
-                {embeddingStats.total === 0 && (
-                    <p className="text-xs text-destructive mt-4 max-w-xs text-center">
-                        <AlertCircle className="inline w-3 h-3 mr-1" /> You have 0 documentation tables generated. Go back to <b>Schema Explorer</b> and click <b>SYNC AI</b> first.
-                    </p>
-                )}
-            </div>
-        );
+  // Persist chat history
+  useEffect(() => {
+    if (!hasLoadedHistory) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+    } catch {
+      // Ignore storage quota errors
     }
+  }, [messages, hasLoadedHistory, STORAGE_KEY]);
 
-    return (
-        <div className="flex flex-col h-[70vh] bg-card border border-border rounded-xl mt-6 shadow-sm overflow-hidden">
-            {/* Header */}
-            <div className="flex items-center justify-between px-6 py-4 bg-muted/30 border-b border-border">
-                <div className="flex items-center gap-3">
-                    <Bot className="w-5 h-5 text-blue-500" />
-                    <div>
-                        <h2 className="font-semibold text-card-foreground text-sm tracking-tight">Compound Architecture AI</h2>
-                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-mono">Qdrant Vectors + Neo4j Graph API</p>
-                    </div>
-                </div>
-                <div className="flex items-center gap-2">
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={clearChat}
-                        disabled={messages.length === 0}
-                        className="h-8 text-xs font-semibold text-muted-foreground hover:text-destructive transition-colors"
-                    >
-                        <Trash2 className="w-3.5 h-3.5 mr-2" />
-                        Clear Chat
-                    </Button>
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleEmbed}
-                        disabled={isEmbedding}
-                        className="h-8 text-xs font-semibold text-muted-foreground hover:text-blue-500 transition-colors"
-                    >
-                        {isEmbedding ? <Loader2 className="w-3.5 h-3.5 mr-2 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 mr-2" />}
-                        {isEmbedding ? "Syncing AI..." : "Re-sync Vectors"}
-                    </Button>
-                </div>
+  // Auto-scroll to latest message
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, isBusy]);
+
+  const handleSend = async (textOverride?: string) => {
+    const text = (textOverride ?? input).trim();
+    if (!text || isBusy) return;
+    setInput("");
+    await sendMessage({ text });
+  };
+
+  const handleSyncIndex = async () => {
+    setIsSyncingIndex(true);
+    try {
+      const res = await embedDocumentationData(connectionId);
+      if (res.success) {
+        toast.success(res.message || "Knowledge index synced.");
+        await refreshIndexStatus();
+      } else {
+        toast.error(res.error || "Failed to sync knowledge index.");
+      }
+    } finally {
+      setIsSyncingIndex(false);
+    }
+  };
+
+  const handleClear = () => {
+    setMessages([]);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    toast.success("Chat history cleared.");
+  };
+
+  return (
+    <div className="flex flex-col h-[680px] rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border bg-muted/30">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 rounded-lg bg-primary/10 border border-primary/20">
+            <Bot className="w-4 h-4 text-primary" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-bold tracking-tight">DataLens Chat Agent</h3>
+              <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 text-[10px] font-semibold">
+                <ShieldCheck className="w-3 h-3 mr-1" /> Zero-Row Privacy
+              </Badge>
+              <InfoTip
+                side="bottom"
+                label="This agent only calls metadata tools (tables, columns, keys, indexes, quality rules). Raw row data is never sent to the AI."
+              />
             </div>
-
-            {/* Chat Area */}
-            <div ref={scrollRef} className="flex-1 overflow-y-auto p-6 space-y-6">
-                {messages.length === 0 && (
-                    <div className="flex flex-col items-center justify-center h-full opacity-50 space-y-4">
-                        <DatabaseZap className="w-12 h-12 text-muted-foreground" />
-                        <p className="text-sm font-medium">Ask any question about your database architecture.</p>
-                    </div>
-                )}
-
-                {messages.map((msg, idx) => (
-                    <div key={idx} className={`flex gap-4 ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
-                        {msg.role === "ai" && (
-                            <div className="w-8 h-8 rounded-full bg-blue-500/10 flex items-center justify-center shrink-0 border border-blue-500/20">
-                                <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                            </div>
-                        )}
-                        <div className={`max-w-[80%] rounded-2xl px-5 py-4 text-sm leading-relaxed ${msg.role === "user"
-                            ? "bg-primary text-primary-foreground rounded-tr-sm"
-                            : "bg-muted/50 border border-border/50 rounded-tl-sm text-foreground"
-                            }`}>
-                            {msg.role === "user" ? (
-                                <p className="whitespace-pre-wrap">{msg.content}</p>
-                            ) : (
-                                <ReactMarkdown
-                                    remarkPlugins={[remarkGfm]}
-                                    components={{
-                                        p: ({ node, children, ...props }) => {
-                                            // Intercept text containing [1], [2], etc.
-                                            // This is a complex but necessary pattern in ReactMarkdown to wrap inline text without breaking parser rules
-                                            const contentArray = React.Children.toArray(children);
-                                            const renderedChildren = contentArray.map((child, i) => {
-                                                if (typeof child === 'string') {
-                                                    const parts = child.split(/(\[\d+\])/g);
-                                                    return parts.map((part, j) => {
-                                                        const match = part.match(/\[(\d+)\]/);
-                                                        if (match && msg.citations) {
-                                                            const marker = parseInt(match[1]);
-                                                            const citation = msg.citations.find(c => c.marker === marker);
-                                                            if (citation && (citation.images.length > 0 || (citation.pks && citation.pks.length > 0) || (citation.fks && citation.fks.length > 0))) {
-                                                                return (
-                                                                    <HoverCard key={`cite-${i}-${j}`}>
-                                                                        <HoverCardTrigger asChild>
-                                                                            <span className="inline-flex cursor-pointer text-blue-600 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20 px-1 rounded mx-0.5 text-xs font-bold transition-colors">
-                                                                                [{marker}]
-                                                                            </span>
-                                                                        </HoverCardTrigger>
-                                                                        <HoverCardContent side="top" align="center" className="w-[500px] p-0 border shadow-lg bg-card overflow-hidden z-50">
-                                                                            <div className="bg-muted px-3 py-2 border-b flex items-center justify-between">
-                                                                                <span className="text-xs font-semibold">Reference Table: {citation.entity}</span>
-                                                                                <span className="text-[10px] text-muted-foreground uppercase">{citation.images.length} Pages</span>
-                                                                            </div>
-
-                                                                            <div className="p-3 border-b bg-muted/10 space-y-2">
-                                                                                {citation.pks && citation.pks.length > 0 && (
-                                                                                    <div className="flex flex-wrap items-center gap-2">
-                                                                                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Primary Keys:</span>
-                                                                                        {citation.pks.map(pk => (
-                                                                                            <span key={pk} className="px-1.5 py-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded text-[10px] font-mono border border-blue-500/20 font-bold">
-                                                                                                {pk}
-                                                                                            </span>
-                                                                                        ))}
-                                                                                    </div>
-                                                                                )}
-
-                                                                                {citation.fks && citation.fks.length > 0 && (
-                                                                                    <div className="space-y-1.5">
-                                                                                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">Foreign Keys:</span>
-                                                                                        <div className="flex flex-col gap-1">
-                                                                                            {citation.fks.map((fk, fidx) => (
-                                                                                                <div key={fidx} className="flex items-center gap-2 text-[10px] font-mono">
-                                                                                                    <span className="text-blue-600 dark:text-blue-400 font-bold">{fk.column}</span>
-                                                                                                    <span className="text-muted-foreground">→</span>
-                                                                                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold">{fk.references}</span>
-                                                                                                </div>
-                                                                                            ))}
-                                                                                        </div>
-                                                                                    </div>
-                                                                                )}
-
-                                                                                {(!citation.pks || citation.pks.length === 0) && (!citation.fks || citation.fks.length === 0) && (
-                                                                                    <p className="text-[10px] text-muted-foreground italic text-center">No keys defined for this table.</p>
-                                                                                )}
-                                                                            </div>
-
-                                                                            <div className="max-h-[350px] overflow-y-auto bg-white p-2 flex flex-col gap-2">
-                                                                                {citation.images.map((imgSrc, imgIdx) => (
-                                                                                    <div key={imgIdx} className="relative w-full border border-border/50 rounded overflow-hidden shadow-sm">
-                                                                                        <img
-                                                                                            src={imgSrc}
-                                                                                            alt={`Documentation for ${citation.entity} page ${imgIdx + 1}`}
-                                                                                            className="w-full h-auto object-contain"
-                                                                                        />
-                                                                                    </div>
-                                                                                ))}
-                                                                                {citation.images.length === 0 && (
-                                                                                    <div className="py-10 text-center opacity-30 flex flex-col items-center">
-                                                                                        <DatabaseZap className="w-8 h-8 mb-2" />
-                                                                                        <p className="text-xs uppercase">No documentation images found</p>
-                                                                                    </div>
-                                                                                )}
-                                                                            </div>
-                                                                        </HoverCardContent>
-                                                                    </HoverCard>
-                                                                );
-                                                            }
-                                                        }
-                                                        return <span key={`text-${i}-${j}`}>{part}</span>;
-                                                    });
-                                                }
-                                                return child;
-                                            });
-
-                                            return <p className="mb-3 last:mb-0 leading-7" {...props}>{renderedChildren}</p>;
-                                        },
-                                        code: ({ node, ...props }) => <code className="bg-background border border-border/50 text-blue-600 dark:text-blue-400 px-1 py-0.5 rounded text-xs font-mono" {...props} />,
-                                        pre: ({ node, ...props }) => <pre className="bg-zinc-950 p-4 rounded-lg overflow-x-auto my-4 border border-zinc-800 text-zinc-50" {...props} />,
-                                        ul: ({ node, ...props }) => <ul className="list-disc ml-4 my-3 [&>li]:mt-1" {...props} />,
-                                        strong: ({ node, ...props }) => <strong className="font-bold text-foreground" {...props} />,
-                                        table: ({ node, ...props }) => (
-                                            <div className="my-4 w-full overflow-x-auto rounded-xl border border-border bg-card/30 backdrop-blur-xs shadow-xs">
-                                                <table className="w-full text-xs text-left border-collapse" {...props} />
-                                            </div>
-                                        ),
-                                        thead: ({ node, ...props }) => <thead className="bg-muted/40 text-muted-foreground text-[10px] font-semibold tracking-wider uppercase border-b border-border" {...props} />,
-                                        th: ({ node, ...props }) => <th className="px-4 py-2.5 font-semibold text-foreground/90" {...props} />,
-                                        tbody: ({ node, ...props }) => <tbody className="divide-y divide-border/30" {...props} />,
-                                        tr: ({ node, ...props }) => <tr className="hover:bg-muted/10 transition-colors duration-150" {...props} />,
-                                        td: ({ node, ...props }) => <td className="px-4 py-2 text-muted-foreground align-middle font-normal" {...props} />
-                                    }}
-                                >
-                                    {msg.content}
-                                </ReactMarkdown>
-                            )}
-                        </div>
-                        {msg.role === "user" && (
-                            <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0">
-                                <User className="w-4 h-4 text-primary-foreground" />
-                            </div>
-                        )}
-                    </div>
-                ))}
-
-                {isTyping && (
-                    <div className="flex gap-4 justify-start">
-                        <div className="w-8 h-8 rounded-full bg-blue-500/10 flex items-center justify-center shrink-0 border border-blue-500/20">
-                            <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                        </div>
-                        <div className="max-w-[80%] rounded-2xl px-5 py-4 bg-muted/50 border border-border/50 rounded-tl-sm flex items-center gap-2">
-                            <span className="w-2 h-2 rounded-full bg-blue-500/50 animate-bounce"></span>
-                            <span className="w-2 h-2 rounded-full bg-blue-500/50 animate-bounce" style={{ animationDelay: '0.2s' }}></span>
-                            <span className="w-2 h-2 rounded-full bg-blue-500/50 animate-bounce" style={{ animationDelay: '0.4s' }}></span>
-                        </div>
-                    </div>
-                )}
-            </div>
-
-            {/* Input Form */}
-            <div className="p-4 bg-muted/10 border-t border-border">
-                <form onSubmit={handleSendMessage} className="relative flex items-center">
-                    <Input
-                        value={inputValue}
-                        onChange={(e) => setInputValue(e.target.value)}
-                        placeholder="e.g., Show me a query to get all orders for a specific user ID..."
-                        className="w-full pr-12 py-6 rounded-xl border-border bg-background shadow-sm focus-visible:ring-blue-500/30 font-medium"
-                        disabled={isTyping}
-                    />
-                    <Button
-                        type="submit"
-                        size="icon"
-                        disabled={isTyping || !inputValue.trim()}
-                        className="absolute right-2 w-8 h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-all shadow-md"
-                    >
-                        <Send className="w-4 h-4" />
-                    </Button>
-                </form>
-                <div className="text-center mt-3">
-                    <p className="text-[10px] text-muted-foreground uppercase tracking-widest font-mono">Powered by Groq Cloud & Mixedbread Embeddings</p>
-                </div>
-            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Hybrid RAG + Schema Tools + SQL Validator — never sees raw row values
+            </p>
+          </div>
         </div>
-    );
+
+        <div className="flex items-center gap-2">
+          <ActionTooltip
+            side="bottom"
+            label="Embed schemas, tables, columns, relationships, glossary, and quality findings into Postgres pgvector for Hybrid RAG search"
+          >
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleSyncIndex}
+              disabled={isSyncingIndex}
+              className="h-7 text-[11px] gap-1.5"
+            >
+              {isSyncingIndex ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : indexStatus.embedded ? (
+                <RefreshCw className="w-3 h-3 text-emerald-500" />
+              ) : (
+                <DatabaseZap className="w-3 h-3" />
+              )}
+              {indexStatus.embedded
+                ? `Indexed (${indexStatus.embeddedCount}/${indexStatus.total})`
+                : "Index Knowledge"}
+            </Button>
+          </ActionTooltip>
+          {messages.length > 0 && (
+            <ActionTooltip side="bottom" label="Clear conversation history for this database">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={handleClear}
+                className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                aria-label="Clear chat history"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </Button>
+            </ActionTooltip>
+          )}
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
+            <div className="w-12 h-12 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center mb-4">
+              <Sparkles className="w-6 h-6 text-primary" />
+            </div>
+            <h4 className="text-base font-bold mb-1">Ask anything about your database</h4>
+            <p className="text-xs text-muted-foreground max-w-md mb-6">
+              I can explore schemas, explain tables and columns with provenance, trace FK join paths, run deterministic quality audits, and validate read-only SQL — all without seeing a single raw row.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+              {STARTER_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => handleSend(prompt)}
+                  className="text-left text-xs p-3 rounded-xl border border-border bg-muted/20 hover:bg-primary/5 hover:border-primary/30 transition-all"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const isUser = msg.role === "user";
+            return (
+              <div
+                key={msg.id}
+                className={`flex gap-3 ${isUser ? "justify-end" : "justify-start"}`}
+              >
+                {!isUser && (
+                  <div className="w-7 h-7 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0 mt-0.5">
+                    <Bot className="w-3.5 h-3.5 text-primary" />
+                  </div>
+                )}
+
+                <div
+                  className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                    isUser
+                      ? "bg-primary text-primary-foreground rounded-tr-none"
+                      : "bg-muted/40 border border-border text-foreground rounded-tl-none"
+                  }`}
+                >
+                  {msg.parts?.map((part, idx) => {
+                    if (part.type === "text") {
+                      if (!part.text) return null;
+                      return isUser ? (
+                        <p key={idx} className="whitespace-pre-wrap">
+                          {part.text}
+                        </p>
+                      ) : (
+                        <div key={idx} className="prose prose-sm dark:prose-invert max-w-none">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                              code: ({ className, children }) => (
+                                <CodeBlock className={className} connectionId={connectionId}>
+                                  {children}
+                                </CodeBlock>
+                              ),
+                            }}
+                          >
+                            {part.text}
+                          </ReactMarkdown>
+                        </div>
+                      );
+                    }
+
+                    // Render AI SDK v6 tool call parts (static `tool-*` or `dynamic-tool`)
+                    if (part.type === "dynamic-tool" || part.type.startsWith("tool-")) {
+                      const toolPart = part as {
+                        type: string;
+                        toolName?: string;
+                        state: string;
+                        output?: unknown;
+                      };
+                      const label = toolPart.toolName ?? toolPart.type;
+                      return (
+                        <ToolActivityBadge
+                          key={idx}
+                          toolName={label}
+                          state={toolPart.state}
+                          output={toolPart.output}
+                        />
+                      );
+                    }
+
+                    return null;
+                  })}
+                </div>
+
+                {isUser && (
+                  <div className="w-7 h-7 rounded-full bg-secondary border border-border flex items-center justify-center shrink-0 mt-0.5">
+                    <User className="w-3.5 h-3.5 text-muted-foreground" />
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+
+        {isBusy && messages[messages.length - 1]?.role === "user" && (
+          <div className="flex gap-3 items-center text-xs text-muted-foreground">
+            <div className="w-7 h-7 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+              <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
+            </div>
+            <span className="italic animate-pulse">Inspecting metadata...</span>
+          </div>
+        )}
+      </div>
+
+      {/* Input */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSend();
+        }}
+        className="flex items-center gap-2 p-3 border-t border-border bg-muted/20"
+      >
+        <Input
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          disabled={isBusy}
+          placeholder="Ask about tables, relationships, data quality, or request validated SQL..."
+          className="h-10 text-sm bg-background"
+        />
+        {isBusy ? (
+          <ActionTooltip label="Stop generating the current response">
+            <Button type="button" variant="outline" onClick={() => stop()} className="h-10 px-4 text-xs">
+              Stop
+            </Button>
+          </ActionTooltip>
+        ) : (
+          <ActionTooltip label="Send message to the schema chat agent">
+            <Button
+              type="submit"
+              disabled={!input.trim()}
+              size="icon"
+              className="h-10 w-10 shrink-0"
+              aria-label="Send message"
+            >
+              <Send className="w-4 h-4" />
+            </Button>
+          </ActionTooltip>
+        )}
+      </form>
+    </div>
+  );
 }

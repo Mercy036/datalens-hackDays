@@ -4,20 +4,19 @@ import { useEffect, useState, use } from "react";
 import DashboardLayout from "../../../../components/dashboard/DashboardLayout";
 import { Table2, Eye, Loader2, AlertCircle, Database, ArrowLeft, RefreshCw, Sparkles, Check } from "lucide-react";
 import Link from "next/link";
-import { getDatabaseMetadata, getConnectionStringById } from "../../../../actions/db";
+import { getConnectionMetadataAction } from "../../../../actions/db";
 import { Button } from "@/src/components/ui/button";
 import { authClient } from "@/src/components/landing/auth";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/src/components/ui/tabs";
 import { DocumentationTab } from "@/src/components/dashboard/DocumentationTab";
 import { ChatTab } from "@/src/components/dashboard/ChatTab";
-import { AgentTab } from "@/src/components/dashboard/AgentTab";
+import { ActionTooltip } from "@/src/components/ui/info-tip";
 
 interface TableInfo {
   name: string;
   columns: string[];
   rowCount: number;
 }
-const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
 
 const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
   const { id } = use(params);
@@ -30,19 +29,12 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing-tables' | 'syncing-ai' | 'completed'>('idle');
   const [isGeneratingGraph, setIsGeneratingGraph] = useState(false);
 
-  const getEffectiveUri = async () => {
-    if (!session?.user?.id) return FALLBACK_URI;
-    const uri = await getConnectionStringById(id, session.user.id);
-    return uri || FALLBACK_URI;
-  };
-
   const loadMetadata = async () => {
     if (authLoading) return;
 
     try {
       setLoading(true);
-      const connString = await getEffectiveUri();
-      const result = await getDatabaseMetadata(connString);
+      const result = await getConnectionMetadataAction(id);
 
       if (result.success && result.data) {
         const { schema, counts } = result.data;
@@ -57,7 +49,7 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
           return {
             name,
             columns: columns as string[],
-            rowCount: countObj ? parseInt(countObj.row_count) : 0,
+            rowCount: countObj ? Number(countObj.row_count) : 0,
           };
         });
 
@@ -81,21 +73,9 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
     setSyncStatus('syncing-tables');
     
     try {
-      // 1. Sync Table Metadata
-      const connString = await getEffectiveUri();
-      const metaResult = await getDatabaseMetadata(connString);
-      if (!metaResult.success || !metaResult.data) throw new Error("Failed to fetch fresh metadata");
-
-      const { syncTableMetadata } = await import('../../../../actions/metadata');
-      const organized = metaResult.data.schema.reduce((acc: any, curr: any) => {
-        if (!acc[curr.table_name]) {
-          acc[curr.table_name] = { name: curr.table_name, columns: [] };
-        }
-        acc[curr.table_name].columns.push(curr);
-        return acc;
-      }, {});
-
-      const tableSync = await syncTableMetadata(id, Object.values(organized));
+      // 1. Sync Table Metadata via canonical scanner (server-side credentials)
+      const { scanAndPersistConnection } = await import('../../../../actions/metadata');
+      const tableSync = await scanAndPersistConnection(id);
       if (!tableSync.success) throw new Error(tableSync.error || "Table sync failed");
 
       // 2. Sync AI Documentation
@@ -149,25 +129,34 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
           </div>
 
           <div className="flex items-center gap-3">
-            <Button 
-              onClick={handleGenerateInference} 
-              className="gap-2 h-8 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white border-amber-500" 
-              variant="outline" 
-              disabled={isGeneratingGraph || syncStatus !== 'idle' || loading}
+            <ActionTooltip
+              side="bottom"
+              label="Push canonical tables, columns, indexes, and foreign keys into the Neo4j Knowledge Graph for lineage & multi-hop joins"
             >
-              {isGeneratingGraph ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
-              {isGeneratingGraph ? "GENERATING..." : "BUILD GRAPH"}
-            </Button>
+              <Button 
+                onClick={handleGenerateInference} 
+                className="gap-2 h-8 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white border-amber-500" 
+                variant="outline" 
+                disabled={isGeneratingGraph || syncStatus !== 'idle' || loading}
+              >
+                {isGeneratingGraph ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                {isGeneratingGraph ? "GENERATING..." : "BUILD GRAPH"}
+              </Button>
+            </ActionTooltip>
 
-            <Button
-              variant="default"
-              size="sm"
-              onClick={handleCombinedSync}
-              disabled={syncStatus !== 'idle' || loading}
-              className={`gap-2 h-8 text-xs font-bold transition-all duration-300 ${
-                syncStatus === 'completed' ? "bg-green-600 hover:bg-green-600" : ""
-              }`}
+            <ActionTooltip
+              side="bottom"
+              label="Scan schema metadata, generate metadata-only AI Data Dictionary descriptions (zero raw rows), run deterministic quality audit, and refresh pgvector index"
             >
+              <Button
+                variant="default"
+                size="sm"
+                onClick={handleCombinedSync}
+                disabled={syncStatus !== 'idle' || loading}
+                className={`gap-2 h-8 text-xs font-bold transition-all duration-300 ${
+                  syncStatus === 'completed' ? "bg-green-600 hover:bg-green-600" : ""
+                }`}
+              >
               {syncStatus === 'idle' && (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
@@ -192,13 +181,14 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
                   COMPLETE
                 </>
               )}
-            </Button>
+              </Button>
+            </ActionTooltip>
           </div>
         </div>
       </div>
 
       <Tabs defaultValue="schema" className="w-full">
-        <TabsList className="mb-6 grid w-full grid-cols-4 lg:w-[750px]">
+        <TabsList className="mb-6 grid w-full grid-cols-3 lg:w-[560px]">
           <TabsTrigger value="schema" className="font-bold text-xs uppercase tracking-wider">
             Schema Explorer
           </TabsTrigger>
@@ -206,10 +196,7 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
             AI Documentation
           </TabsTrigger>
           <TabsTrigger value="chat" className="font-bold text-xs uppercase tracking-wider">
-            Chat with AI
-          </TabsTrigger>
-          <TabsTrigger value="agent" className="font-bold text-xs uppercase tracking-wider text-blue-600 dark:text-blue-400 data-[state=active]:bg-blue-600 data-[state=active]:text-white">
-            API Agent (Beta)
+            AI Chat Agent
           </TabsTrigger>
         </TabsList>
 
@@ -265,12 +252,14 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <Link href={`/dashboard/tables/${id}/${t.name}`}>
-                          <Button variant="ghost" size="sm" className="h-8 gap-2 hover:bg-primary hover:text-primary-foreground font-bold text-[10px] uppercase tracking-tighter transition-all">
-                            <Eye className="w-3.5 h-3.5" />
-                            Inspect
-                          </Button>
-                        </Link>
+                        <ActionTooltip label={`Open column details and sample preview for ${t.name}`} side="left">
+                          <Link href={`/dashboard/tables/${id}/${t.name}`}>
+                            <Button variant="ghost" size="sm" className="h-8 gap-2 hover:bg-primary hover:text-primary-foreground font-bold text-[10px] uppercase tracking-tighter transition-all">
+                              <Eye className="w-3.5 h-3.5" />
+                              Inspect
+                            </Button>
+                          </Link>
+                        </ActionTooltip>
                       </td>
                     </tr>
                   ))}
@@ -291,10 +280,6 @@ const DashboardTables = ({ params }: { params: Promise<{ id: string }> }) => {
 
         <TabsContent value="chat" className="mt-0">
           <ChatTab connectionId={id as string} />
-        </TabsContent>
-
-        <TabsContent value="agent" className="mt-0">
-          <AgentTab connectionId={id as string} />
         </TabsContent>
       </Tabs>
     </DashboardLayout>

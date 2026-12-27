@@ -40,7 +40,7 @@ export default function RotatingEarth({
       }
     }
 
-    let rotation: [number, number] = [0, -15]
+    const rotation: [number, number] = [0, -15]
     const strokeColor = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.08)"
     const dotBase = isDark ? "255, 255, 255" : "0, 0, 0"
 

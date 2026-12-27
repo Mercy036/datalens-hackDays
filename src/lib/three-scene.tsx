@@ -6,6 +6,7 @@ import * as THREE from "three";
 
 function DataNetwork() {
   const pointsRef = useRef<THREE.Points>(null);
+  const elapsedRef = useRef(0);
   
   // Create a perfect circular texture programmatically so particles are round, not square
   const circleTexture = useMemo(() => {
@@ -73,9 +74,10 @@ function DataNetwork() {
     return [positions, colors];
   }, []);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     if (!pointsRef.current) return;
-    const time = state.clock.getElapsedTime();
+    elapsedRef.current += Math.min(delta, 0.1);
+    const time = elapsedRef.current;
     
     // Smooth interactive mouse reactivity
     // Math.PI / 4 gives a nice range of motion without spinning too far
