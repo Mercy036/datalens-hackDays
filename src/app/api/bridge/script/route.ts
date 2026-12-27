@@ -36,22 +36,31 @@ function parseArgs(argv) {
   return args;
 }
 
-function loadDriver(pkgName) {
+function loadDriver(requirePath, npmPkg = requirePath) {
   const require = createRequire(import.meta.url);
   try {
-    return require(pkgName);
+    return require(requirePath);
   } catch {
-    // Install into an isolated temp cache so user's project is never modified
+    // Install base npm package once into an isolated temp cache (never modifies user's project)
     const dir = path.join(os.tmpdir(), "datalens-bridge-deps");
     fs.mkdirSync(dir, { recursive: true });
-    console.log(\`[DataLens Bridge] Installing local driver "\${pkgName}" once in temp cache...\`);
-    execSync(\`npm install --no-save --prefix "\${dir}" \${pkgName}\`, { stdio: "inherit" });
-    return require(path.join(dir, "node_modules", pkgName));
+    const pkgJsonPath = path.join(dir, "package.json");
+    if (!fs.existsSync(pkgJsonPath)) {
+      fs.writeFileSync(pkgJsonPath, JSON.stringify({ name: "datalens-bridge-deps", private: true }));
+    }
+    const cacheRequire = createRequire(pkgJsonPath);
+    try {
+      return cacheRequire(requirePath);
+    } catch {
+      console.log(\`[DataLens Bridge] Installing local driver "\${npmPkg}" once in temp cache...\`);
+      execSync(\`npm install --no-save --prefix "\${dir}" \${npmPkg}\`, { stdio: "inherit" });
+      return cacheRequire(requirePath);
+    }
   }
 }
 
 async function scanMySQL(dbUri) {
-  const mysql = loadDriver("mysql2/promise");
+  const mysql = loadDriver("mysql2/promise", "mysql2");
   const parsed = new URL(dbUri);
   const dbName = decodeURIComponent(parsed.pathname.replace(/^\\//, ""));
   if (!dbName) throw new Error("Database name missing from MySQL URI.");
@@ -150,7 +159,7 @@ async function scanMySQL(dbUri) {
 }
 
 async function scanPostgres(dbUri) {
-  const postgres = loadDriver("postgres");
+  const postgres = loadDriver("postgres", "postgres");
   const parsed = new URL(dbUri);
   const dbName = decodeURIComponent(parsed.pathname.replace(/^\\//, "")) || "postgres";
   const sql = postgres(dbUri, { ssl: false, max: 1, connect_timeout: 10 });
