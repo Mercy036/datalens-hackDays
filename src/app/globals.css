@@ -143,6 +143,14 @@
   .glow-green {
     box-shadow: 0 0 60px -12px color-mix(in srgb, var(--color-primary), transparent 85%);
   }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 /* Custom Playground Animations */
