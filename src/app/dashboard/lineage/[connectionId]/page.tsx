@@ -27,6 +27,7 @@ import { getColumnLineage } from "../../../../actions/graphQueries";
 import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
 import { Button } from "../../../../components/ui/button";
+import { InfoTip } from "../../../../components/ui/info-tip";
 import { Loader2, Table2, Network, Columns3, Search, AlertTriangle } from "lucide-react";
 
 const DEMO_CONN = "demo-mode";
@@ -199,6 +200,8 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
   const [viewMode, setViewMode] = useState<"table" | "column">("table");
   const [relations, setRelations] = useState<Relation[]>([]);
   const [tableGroups, setTableGroups] = useState<Record<string, { name: string; isFk: boolean; isPk: boolean }[]>>({});
+  const [tableSchemas, setTableSchemas] = useState<Record<string, string>>({});
+  const tableSchemasRef = useRef<Record<string, string>>({});
   const [columnSearch, setColumnSearch] = useState("");
   const [selectedColumn, setSelectedColumn] = useState<{ table: string; column: string } | null>(null);
   const [lineageInfo, setLineageInfo] = useState<any>(null);
@@ -244,7 +247,8 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
     });
 
     try {
-      const res = await getSampleRowsAction(decodedConnectionId, tableName, session?.user?.id);
+      const schemaName = tableSchemasRef.current[tableName];
+      const res = await getSampleRowsAction(decodedConnectionId, tableName, session?.user?.id, schemaName);
       if (res.success && res.data) {
         cachedSamples.current[tableName] = res.data;
         setPreviewData((prev) => {
@@ -328,13 +332,35 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
 
   const handleColumnClick = useCallback(async (table: string, column: string) => {
     setSelectedColumn({ table, column });
-    if (!decodedConnectionId || decodedConnectionId === DEMO_CONN || decodedConnectionId === DEMO_NEON) return;
+    const computeLocal = () => {
+      const upstream = relations
+        .filter((r) => r.target_table === table && r.target_column === column)
+        .map((r) => ({ table: r.source_table, column: r.source_column }));
+      const downstream = relations
+        .filter((r) => r.source_table === table && r.source_column === column)
+        .map((r) => ({ table: r.target_table, column: r.target_column }));
+      return {
+        focus: { table, column },
+        upstream,
+        downstream,
+        affectedCount: upstream.length + downstream.length,
+      };
+    };
+
+    if (!decodedConnectionId || decodedConnectionId === DEMO_CONN || decodedConnectionId === DEMO_NEON) {
+      setLineageInfo(computeLocal());
+      return;
+    }
 
     setLoadingLineage(true);
     const info = await getColumnLineage(table, column, decodedConnectionId);
-    setLineageInfo(info);
+    if (info && (info.upstream?.length > 0 || info.downstream?.length > 0)) {
+      setLineageInfo(info);
+    } else {
+      setLineageInfo(computeLocal());
+    }
     setLoadingLineage(false);
-  }, [decodedConnectionId]);
+  }, [decodedConnectionId, relations]);
 
   const buildGraph = useCallback((
     tableGroups: Record<string, { name: string; isFk: boolean; isPk: boolean }[]>,
@@ -478,16 +504,21 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
         });
 
         const newTableGroups: Record<string, { name: string; isFk: boolean; isPk: boolean; isPoly?: boolean }[]> = {};
+        const newTableSchemas: Record<string, string> = {};
         data.schema.forEach((curr: any) => {
           const tableName = curr.table_name || curr.TABLE_NAME;
+          const tableSchema = curr.table_schema || curr.TABLE_SCHEMA;
           const columnName = curr.column_name || curr.COLUMN_NAME;
           const isPk = curr.is_primary_key === true || curr.is_primary_key === "true";
           const isPoly = polyColumns.has(`${tableName}.${columnName}`);
           const isFk = fkColumns.has(`${tableName}.${columnName}`) || curr.is_foreign_key || isPoly;
           if (!newTableGroups[tableName]) newTableGroups[tableName] = [];
+          if (tableSchema && !newTableSchemas[tableName]) newTableSchemas[tableName] = tableSchema;
           newTableGroups[tableName].push({ name: columnName, isFk, isPk, isPoly });
         });
 
+        tableSchemasRef.current = newTableSchemas;
+        setTableSchemas(newTableSchemas);
         setRelations(rels);
         setTableGroups(newTableGroups);
         buildGraph(newTableGroups, rels, viewMode, handleColumnClick, highlightedColumns, selectedColumn);
@@ -532,7 +563,10 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
       <div className="h-[calc(100vh-8rem)] flex flex-col">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Data Lineage</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-bold tracking-tight">Data Lineage</h1>
+              <InfoTip label="Interactive Entity-Relationship map showing table and column dependencies. Hover any table to preview sample rows, or switch to Column View to trace FK impact." />
+            </div>
             <p className="text-sm text-muted-foreground">
               {viewMode === "column"
                 ? "Column-level FK mapping — click a column to trace upstream/downstream impact."
@@ -543,14 +577,17 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
               <span className="flex items-center gap-1.5">
                 <span className="w-3.5 h-1.5 bg-primary rounded" />
                 <span className="text-muted-foreground font-mono">One-to-Many (1:N)</span>
+                <InfoTip label="Many rows in the child table reference a single parent row via a foreign key." />
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-3.5 h-1.5 bg-sky-500 rounded" />
                 <span className="text-muted-foreground font-mono">One-to-One (1:1)</span>
+                <InfoTip label="The foreign key column is also unique/primary, linking at most one child row to one parent row." />
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-3.5 h-1.5 border-b-2 border-dashed border-purple-500" />
                 <span className="text-muted-foreground font-mono text-purple-600 dark:text-purple-400">Polymorphic</span>
+                <InfoTip label="Dynamic relation inferred from *_type + *_id column pairs that can point to multiple target tables." />
               </span>
             </div>
           </div>

@@ -118,14 +118,14 @@ export async function generateDictionaryForConnection(
       continue;
     }
 
-    const payload = buildTableDictionaryPayload(table, snapshot.relationships);
-    const prompt = `Generate data dictionary documentation for this SQL table metadata object (no row data provided):\n\n${JSON.stringify(payload, null, 2)}`;
+    const payload = buildTableDictionaryPayload(table, snapshot.relationships, snapshot.tables);
+    const prompt = `Generate thorough, detailed data dictionary documentation for this SQL table and ALL its relationships (no row data provided):\n\n${JSON.stringify(payload, null, 2)}`;
 
     const aiOutput = await generateStructuredJson(
       DICTIONARY_SYSTEM_PROMPT,
       prompt,
       TableDocAiSchema,
-      { temperature: 0.15 }
+      { temperature: 0.2 }
     );
 
     const merged = filterAndMergeAiDocs(table, aiOutput);
@@ -182,7 +182,11 @@ export async function generateDictionaryForConnection(
       }),
     };
 
-    const markdown = renderTableMarkdown(updatedTable, snapshot.relationships);
+    const markdown = renderTableMarkdown(updatedTable, snapshot.relationships, {
+      relationshipSummary: aiOutput.relationshipSummary,
+      usagePatterns: aiOutput.usagePatterns,
+      dataGovernanceNotes: aiOutput.dataGovernanceNotes,
+    });
     await db
       .insert(schemaKnowledge)
       .values({

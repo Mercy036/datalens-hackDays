@@ -46,6 +46,7 @@ import {
   getStructuralAnalysis,
 } from "./services/quality.js";
 import { askAiForQuery, chatWithSchema } from "./services/chat.js";
+import { convertAndImportSpreadsheet } from "./services/excelImport.js";
 
 function requireConnection(connectionId?: string) {
   const conn = connectionId
@@ -283,7 +284,10 @@ server.tool(
 
     const relResult = await getDatabaseRelations(conn.uri);
     const relations =
-      relResult.success && relResult.data && "relations" in relResult.data
+      relResult.success &&
+      relResult.data &&
+      "relations" in relResult.data &&
+      Array.isArray(relResult.data.relations)
         ? relResult.data.relations
         : [];
 
@@ -374,6 +378,33 @@ server.tool(
   },
   async ({ sql }) => {
     const result = await analyzeQueryImpact(sql);
+    return textResult(result);
+  }
+);
+
+server.tool(
+  "datalens_import_excel_csv",
+  "Automatically convert an Excel (.xlsx) or CSV/TSV file into clean CSV files, infer SQL schema, create table(s), and import rows into the active PostgreSQL or MySQL connection.",
+  {
+    file_path: z.string().describe("Absolute path to the .xlsx, .csv, or .tsv file"),
+    csv_output_dir: z
+      .string()
+      .optional()
+      .describe("Optional directory to write converted .csv files (defaults to source file directory)"),
+    import_to_db: z
+      .boolean()
+      .optional()
+      .describe("Set false to convert to CSV only without inserting into the database (default true)"),
+    connection_id: z.string().optional(),
+  },
+  async ({ file_path, csv_output_dir, import_to_db, connection_id }) => {
+    const conn = requireConnection(connection_id);
+    const result = await convertAndImportSpreadsheet({
+      filePath: file_path,
+      uri: conn.uri,
+      csvOutputDir: csv_output_dir,
+      importToDb: import_to_db,
+    });
     return textResult(result);
   }
 );

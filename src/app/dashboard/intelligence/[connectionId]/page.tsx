@@ -197,18 +197,21 @@ export default function SemanticIntelligencePage({
             {/* Summary Metrics */}
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
               {[
-                { label: "Tables", value: data.coverage.totalTables },
-                { label: "Columns", value: data.coverage.totalColumns },
-                { label: "Documented", value: data.coverage.documentedTables },
-                { label: "Review Queue", value: data.coverage.reviewQueueCount },
-                { label: "Domains", value: data.coverage.domainCount },
-                { label: "Coverage", value: `${data.coverage.coveragePct}%` },
+                { label: "Tables", value: data.coverage.totalTables, tip: "Total tables and views discovered in the database schema." },
+                { label: "Columns", value: data.coverage.totalColumns, tip: "Total columns profiled across all discovered tables." },
+                { label: "Documented", value: data.coverage.documentedTables, tip: "Tables that already have a business description (from DB comments, AI, or team edits)." },
+                { label: "Review Queue", value: data.coverage.reviewQueueCount, tip: "Tables with AI-inferred descriptions waiting for human approval, editing, or rejection." },
+                { label: "Domains", value: data.coverage.domainCount, tip: "Functional business domains (e.g. Commerce, HR, Auth) auto-grouped from table semantics." },
+                { label: "Coverage", value: `${data.coverage.coveragePct}%`, tip: "Percentage of tables that currently have documentation." },
               ].map((m) => (
                 <div
                   key={m.label}
                   className="rounded-xl border border-border/70 bg-card/60 px-4 py-3"
                 >
-                  <p className="text-[11px] font-medium text-muted-foreground">{m.label}</p>
+                  <p className="text-[11px] font-medium text-muted-foreground inline-flex items-center gap-1">
+                    {m.label}
+                    <InfoTip label={m.tip} />
+                  </p>
                   <p className="text-2xl font-semibold tabular-nums tracking-tight mt-0.5">
                     {m.value}
                   </p>
@@ -379,10 +382,30 @@ export default function SemanticIntelligencePage({
                             <tr>
                               <th className="px-3 py-2 font-medium">Column</th>
                               <th className="px-3 py-2 font-medium">Type</th>
-                              <th className="px-3 py-2 font-medium">Semantic Class</th>
-                              <th className="px-3 py-2 font-medium">Sensitivity</th>
-                              <th className="px-3 py-2 font-medium">Provenance</th>
-                              <th className="px-3 py-2 font-medium text-right">Conf.</th>
+                              <th className="px-3 py-2 font-medium">
+                                <span className="inline-flex items-center gap-1">
+                                  Semantic Class
+                                  <InfoTip label="Inferred business meaning of the column (e.g. identifier, currency_amount, timestamp, email) derived from name and SQL type." />
+                                </span>
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                <span className="inline-flex items-center gap-1">
+                                  Sensitivity
+                                  <InfoTip label="Privacy classification: PII or sensitive columns (passwords, tokens, emails, SSNs) are automatically masked from AI and snapshots." />
+                                </span>
+                              </th>
+                              <th className="px-3 py-2 font-medium">
+                                <span className="inline-flex items-center gap-1">
+                                  Provenance
+                                  <InfoTip label="Where the metadata originated: verified_db (schema catalog), ai_inferred (LLM), user_confirmed (human-approved), or unknown." />
+                                </span>
+                              </th>
+                              <th className="px-3 py-2 font-medium text-right">
+                                <span className="inline-flex items-center gap-1 justify-end">
+                                  Conf.
+                                  <InfoTip label="Classification confidence score (0–100%) based on naming clarity, constraints, and DB comments." />
+                                </span>
+                              </th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-border/40">

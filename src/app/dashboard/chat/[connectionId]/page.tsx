@@ -4,6 +4,7 @@ import DashboardLayout from "../../../../components/dashboard/DashboardLayout";
 import { ChatTab } from "../../../../components/dashboard/ChatTab";
 import { useState, useEffect, use } from "react";
 import { Loader2, Database, ChevronRight, Table2, Key, Link as LinkIcon } from "lucide-react";
+import { InfoTip } from "../../../../components/ui/info-tip";
 import { getConnectionMetadataAction } from "../../../../actions/db";
 
 const ChatPage = ({ params }: { params: Promise<{ connectionId: string }> }) => {
@@ -48,16 +49,21 @@ const ChatPage = ({ params }: { params: Promise<{ connectionId: string }> }) => 
         {/* Left: Metadata-Only Schema Inspector */}
         <div className={`transition-all duration-300 shrink-0 ${panelOpen ? "lg:w-72" : "lg:w-10"}`}>
           <div className="flex flex-col h-full">
-            <button
-              onClick={() => setPanelOpen(!panelOpen)}
-              className="flex items-center gap-2 mb-3 text-xs font-bold uppercase tracking-widest text-muted-foreground hover:text-foreground transition-colors"
-            >
-              <Database className="w-4 h-4 shrink-0" />
-              {panelOpen && <span>Schema Metadata</span>}
-              <ChevronRight
-                className={`w-3 h-3 shrink-0 transition-transform ${panelOpen ? "rotate-180" : ""}`}
-              />
-            </button>
+            <div className="flex items-center justify-between mb-3">
+              <button
+                onClick={() => setPanelOpen(!panelOpen)}
+                className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Database className="w-4 h-4 shrink-0" />
+                {panelOpen && <span>Schema Metadata</span>}
+                <ChevronRight
+                  className={`w-3 h-3 shrink-0 transition-transform ${panelOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+              {panelOpen && (
+                <InfoTip label="Expand tables to inspect columns, keys, and references. Use 'Add Table Context' in chat to pin tables to your prompt." />
+              )}
+            </div>
 
             {panelOpen && (
               <div className="flex-1 overflow-y-auto max-h-[640px] rounded-xl border border-border bg-card/50 p-3 space-y-1">
@@ -80,6 +86,7 @@ const ChatPage = ({ params }: { params: Promise<{ connectionId: string }> }) => 
                       return (
                         <div key={tKey}>
                           <button
+                            type="button"
                             onClick={() => setExpandedTable(isExpanded ? null : tKey)}
                             className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-muted/50 transition-colors text-left"
                           >
@@ -138,7 +145,10 @@ const ChatPage = ({ params }: { params: Promise<{ connectionId: string }> }) => 
 
         {/* Right: Streaming Zero-Row Privacy Chatting Agent */}
         <div className="flex-1 min-w-0">
-          <ChatTab connectionId={connectionId} />
+          <ChatTab
+            connectionId={connectionId}
+            availableTables={schema?.tables.map((t) => `${t.schema}.${t.name}`)}
+          />
         </div>
       </div>
     </DashboardLayout>

@@ -49,17 +49,23 @@ export function InfoTip({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button
-          type="button"
+        <span
+          role="button"
+          tabIndex={0}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.stopPropagation();
+            }
+          }}
           className={cn(
-            "inline-flex items-center justify-center rounded-full text-muted-foreground/55 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring transition-colors align-middle",
+            "inline-flex items-center justify-center rounded-full text-muted-foreground/65 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring transition-colors align-middle cursor-help",
             className
           )}
           aria-label="More information"
         >
           <Info className="w-3.5 h-3.5" />
-        </button>
+        </span>
       </TooltipTrigger>
       <TooltipContent side={side}>{label}</TooltipContent>
     </Tooltip>

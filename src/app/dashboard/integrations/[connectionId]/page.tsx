@@ -4,6 +4,7 @@ import { use, useEffect, useState } from "react";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
 import { getIntegrationsStatusAction } from "@/src/actions/intelligence";
 import { Button } from "@/src/components/ui/button";
+import { InfoTip } from "@/src/components/ui/info-tip";
 import {
   Check,
   CheckCircle2,
@@ -15,18 +16,22 @@ import {
 } from "lucide-react";
 
 const MCP_TOOLS = [
-  { name: "inspect_database", desc: "Return schemas, table counts, dialect, and scan metadata" },
-  { name: "list_schemas", desc: "List available namespaces/schemas" },
-  { name: "list_tables", desc: "List tables and views with row estimates" },
-  { name: "describe_table", desc: "Inspect columns, types, PK/FK constraints, and indexes" },
-  { name: "get_column_details", desc: "Retrieve semantic type, nullability, default, and provenance" },
-  { name: "get_relationships", desc: "Traverse foreign key dependencies between tables" },
-  { name: "search_database_knowledge", desc: "Hybrid RAG search over metadata documentation" },
-  { name: "ask_database_question", desc: "Zero-row natural language Q&A over schema knowledge" },
-  { name: "generate_sql", desc: "Generate validated read-only SQL from plain English" },
-  { name: "validate_sql", desc: "Check SQL syntax, table existence, and read-only safety" },
-  { name: "execute_readonly_query", desc: "Run authorized read-only queries with row/timeout limits" },
-  { name: "analyze_database_quality", desc: "Run deterministic structural quality checks" },
+  { name: "datalens_connect", desc: "Connect and save a PostgreSQL or MySQL URI locally in ~/.datalens" },
+  { name: "datalens_connection_status", desc: "Inspect the active connection and list all saved connections" },
+  { name: "datalens_get_schema", desc: "Scan all non-system schemas for tables, columns, keys, and row counts" },
+  { name: "datalens_get_table_details", desc: "Inspect columns, types, and PK/FK constraints for any schema.table" },
+  { name: "datalens_get_relationships", desc: "Retrieve foreign-key dependency edges across schemas" },
+  { name: "datalens_run_query", desc: "Execute read-only SELECT / WITH / EXPLAIN queries on PostgreSQL or MySQL" },
+  { name: "datalens_get_table_quality", desc: "Compute completeness, uniqueness, and numeric averages for a table" },
+  { name: "datalens_get_data_quality", desc: "Check orphan records, duplicate PKs, null violations, and health score" },
+  { name: "datalens_get_structural_analysis", desc: "Identify isolated tables, join depth, and hub tables" },
+  { name: "datalens_get_dashboard_metrics", desc: "Summarize table count, relationships, and schema complexity" },
+  { name: "datalens_generate_documentation", desc: "Generate rich AI Markdown documentation for tables & relationships" },
+  { name: "datalens_get_documentation", desc: "Read stored Markdown documentation for one or all tables" },
+  { name: "datalens_chat_with_schema", desc: "Ask natural-language questions about your schema and docs" },
+  { name: "datalens_ask_ai_query", desc: "Convert plain English into read-only SQL with LIMIT 100" },
+  { name: "datalens_analyze_query", desc: "Analyze SQL join depth, relationships, and performance impact" },
+  { name: "datalens_import_excel_csv", desc: "Auto-convert Excel (.xlsx) to CSV, infer SQL DDL, and import rows into DB" },
 ];
 
 const MCP_CONFIG_SNIPPET = `{
@@ -70,7 +75,10 @@ export default function IntegrationsPage({
     <DashboardLayout>
       <div className="space-y-6">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">MCP &amp; Integrations</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">MCP &amp; Integrations</h1>
+            <InfoTip label="Model Context Protocol (MCP) lets Cursor, VS Code, or Claude Desktop inspect your database schema, run read-only SQL, generate docs, and import Excel/CSV directly." />
+          </div>
           <p className="text-sm text-muted-foreground mt-0.5">
             Live provider status, Zero-Row Privacy boundaries, and Cursor / VS Code MCP setup. Zero credentials are ever exposed here.
           </p>

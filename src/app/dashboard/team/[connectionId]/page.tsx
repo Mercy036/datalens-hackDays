@@ -15,6 +15,7 @@ import { authClient } from "@/src/components/landing/auth";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { Check, Loader2, MessageSquare, Shield, Trash2, UserPlus } from "lucide-react";
+import { InfoTip } from "@/src/components/ui/info-tip";
 import { cn } from "@/src/lib/utils";
 import { toast } from "sonner";
 
@@ -83,7 +84,10 @@ export default function TeamCollaborationPage({
     <DashboardLayout>
       <div className="space-y-6">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Team &amp; Governance</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">Team &amp; Governance</h1>
+            <InfoTip label="Manage workspace role-based access (RBAC), schema discussion threads, and credential-redacted audit trails." />
+          </div>
           <p className="text-sm text-muted-foreground mt-0.5">
             Role-based access permissions, collaborative table/column comments, and credential-scrubbed audit history.
           </p>

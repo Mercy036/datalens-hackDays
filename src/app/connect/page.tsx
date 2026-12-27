@@ -17,7 +17,9 @@ import {
   Eye,
   EyeOff,
   FileCode2,
+  FileSpreadsheet,
   KeyRound,
+  Download,
   Laptop,
   Link2,
   Loader2,
@@ -41,6 +43,10 @@ import {
   type ExistingConnectionSummary,
   type OnboardingStepStatus,
 } from "@/src/actions/onboarding";
+import { getUserConnections } from "@/src/actions/db";
+import { importSpreadsheetAction } from "@/src/actions/excelImport";
+import { parseSpreadsheetFile, type ParsedSheet } from "@/src/lib/connectors/excel-csv";
+import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import {
   Dialog,
   DialogContent,
@@ -59,7 +65,7 @@ import {
 } from "@/src/lib/security/uri-builder";
 import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
-type InputMode = "credentials" | "uri" | "bridge" | "schema";
+type InputMode = "credentials" | "uri" | "bridge" | "schema" | "spreadsheet";
 
 function detectEnvironmentClient(uriOrHost: string): "local" | "cloud" | null {
   const trimmed = uriOrHost.trim();
@@ -109,6 +115,31 @@ export default function ConnectPage() {
   const [schemaSql, setSchemaSql] = useState("");
   const [schemaFileName, setSchemaFileName] = useState<string | null>(null);
   const [isDeployedHost, setIsDeployedHost] = useState(false);
+
+  // Excel / CSV Auto-Import Connector state
+  const [sheetFileName, setSheetFileName] = useState<string | null>(null);
+  const [sheetFileBase64, setSheetFileBase64] = useState<string | null>(null);
+  const [parsedSheets, setParsedSheets] = useState<ParsedSheet[]>([]);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const [sheetTargetMode, setSheetTargetMode] = useState<"existing_db" | "schema_only">("existing_db");
+  const [sheetTargetConnId, setSheetTargetConnId] = useState<string>("");
+  const [sheetCustomUri, setSheetCustomUri] = useState<string>("");
+  const [savedConnections, setSavedConnections] = useState<SafeConnectionDTO[]>([]);
+
+  useEffect(() => {
+    if (!session?.user?.id) return;
+    getUserConnections(session.user.id).then((res) => {
+      if (res.success && res.data) {
+        const live = res.data.filter(
+          (c) => c.provider === "postgresql" || c.provider === "postgres" || c.provider === "mysql"
+        );
+        setSavedConnections(live);
+        if (live.length > 0 && !sheetTargetConnId) {
+          setSheetTargetConnId(live[0].id);
+        }
+      }
+    });
+  }, [session?.user?.id, sheetTargetConnId]);
 
   // Outbound HTTPS Local Bridge state (password stays 100% on user's machine)
   const [bridgeLocalUri, setBridgeLocalUri] = useState("mysql://root:root@127.0.0.1:3306/dmrc_test");
@@ -328,11 +359,15 @@ export default function ConnectPage() {
   const canSubmit =
     Boolean(session?.user?.id) &&
     !isConnecting &&
-    (inputMode === "schema"
-      ? Boolean(schemaSql.trim())
-      : inputMode === "uri"
-        ? Boolean(connString.trim())
-        : Boolean(host.trim() && database.trim() && username.trim()));
+    (inputMode === "spreadsheet"
+      ? Boolean(sheetFileBase64 && parsedSheets.length > 0) &&
+        (sheetTargetMode === "schema_only" ||
+          Boolean(sheetTargetConnId || sheetCustomUri.trim()))
+      : inputMode === "schema"
+        ? Boolean(schemaSql.trim())
+        : inputMode === "uri"
+          ? Boolean(connString.trim())
+          : Boolean(host.trim() && database.trim() && username.trim()));
 
   const runConnectPipeline = async (
     finalUri: string,
@@ -399,6 +434,47 @@ export default function ConnectPage() {
   const handleConnect = async () => {
     if (!session?.user?.id) {
       setError("No active session found. Please sign in first.");
+      return;
+    }
+
+    // Excel -> CSV auto-conversion & import flow
+    if (inputMode === "spreadsheet") {
+      if (!sheetFileName || !sheetFileBase64) {
+        setError("Please choose an .xlsx or .csv file to import.");
+        return;
+      }
+      setIsConnecting(true);
+      setError(null);
+      setSteps([]);
+      setConnectedId(null);
+      try {
+        const res = await importSpreadsheetAction({
+          fileName: sheetFileName,
+          fileBase64: sheetFileBase64,
+          targetMode: sheetTargetMode,
+          targetConnectionId: sheetTargetConnId || undefined,
+          customDbUri: sheetCustomUri.trim() || undefined,
+          connectionName: connName.trim() || undefined,
+          autoEnrichAi,
+        });
+        if (!res.success) {
+          setError(res.error);
+          setIsConnecting(false);
+          return;
+        }
+        try {
+          localStorage.setItem("last_connection_id", res.connectionId);
+          window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+        } catch {
+          // ignore
+        }
+        setConnectedId(res.connectionId);
+        setIsConnecting(false);
+        router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Spreadsheet import failed.");
+        setIsConnecting(false);
+      }
       return;
     }
 
@@ -580,7 +656,7 @@ export default function ConnectPage() {
         </div>
 
         {/* Input Mode Switch */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 p-1 rounded-xl bg-muted/60 border border-border gap-1">
+        <div className="grid grid-cols-2 sm:grid-cols-5 p-1 rounded-xl bg-muted/60 border border-border gap-1">
           <ActionTooltip label="Enter host, port, database, username, and password separately">
             <button
               type="button"
@@ -642,6 +718,22 @@ export default function ConnectPage() {
               <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
             </button>
           </ActionTooltip>
+          <ActionTooltip label="Automatically convert Excel (.xlsx) sheets to CSV, infer SQL schema, and import into your database">
+            <button
+              type="button"
+              onClick={() => {
+                setInputMode("spreadsheet");
+                setError(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                inputMode === "spreadsheet"
+                  ? "bg-background shadow-sm text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel / CSV
+            </button>
+          </ActionTooltip>
         </div>
 
         {/* Helpful automatic callout when user enters localhost/127.0.0.1 on a cloud deployment */}
@@ -689,8 +781,180 @@ export default function ConnectPage() {
           </div>
         )}
 
-        {/* Local Bridge Tab (live outbound HTTPS sync from user's laptop) */}
-        {inputMode === "bridge" ? (
+        {/* Excel / CSV Auto-Import Connector */}
+        {inputMode === "spreadsheet" ? (
+          <div className="space-y-4 p-5 rounded-xl border bg-card/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold inline-flex items-center gap-1.5">
+                  Excel-to-CSV Auto-Import Connector
+                  <InfoTip label="Automatically converts .xlsx worksheets into clean RFC-4180 CSV, infers SQL column types, creates tables, and imports rows into PostgreSQL or MySQL." />
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload any <code className="font-mono">.xlsx</code>, <code className="font-mono">.csv</code>, or <code className="font-mono">.tsv</code> file — sheets are automatically converted to CSV and imported.
+                </p>
+              </div>
+              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-secondary text-xs font-medium transition-colors">
+                <Upload className="w-3.5 h-3.5" />
+                {sheetFileName ? sheetFileName : "Choose .xlsx / .csv"}
+                <input
+                  type="file"
+                  accept=".xlsx,.csv,.tsv"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setError(null);
+                    setSheetFileName(file.name);
+                    if (!connName.trim()) {
+                      setConnName(file.name.replace(/\.(xlsx|csv|tsv)$/i, ""));
+                    }
+                    try {
+                      const buf = await file.arrayBuffer();
+                      const bytes = new Uint8Array(buf);
+                      let binary = "";
+                      for (let i = 0; i < bytes.length; i++) {
+                        binary += String.fromCharCode(bytes[i]);
+                      }
+                      setSheetFileBase64(btoa(binary));
+                      const sheets = await parseSpreadsheetFile(file.name, bytes);
+                      setParsedSheets(sheets);
+                      setActiveSheetIdx(0);
+                      if (sheets.length === 0) {
+                        setError("No non-empty sheets or rows found in the file.");
+                      }
+                    } catch (err: unknown) {
+                      setParsedSheets([]);
+                      setError(err instanceof Error ? err.message : "Failed to parse spreadsheet.");
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            {parsedSheets.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-border/70 bg-background/70 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {parsedSheets.map((s, idx) => (
+                      <button
+                        key={s.tableName}
+                        type="button"
+                        onClick={() => setActiveSheetIdx(idx)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono transition-colors ${
+                          activeSheetIdx === idx
+                            ? "bg-primary text-primary-foreground font-semibold"
+                            : "bg-secondary text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {s.sheetName} ({s.rows.length} rows)
+                      </button>
+                    ))}
+                  </div>
+                  {parsedSheets[activeSheetIdx] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sh = parsedSheets[activeSheetIdx];
+                        const blob = new Blob([sh.csv], { type: "text/csv;charset=utf-8" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${sh.tableName}.csv`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download {parsedSheets[activeSheetIdx].tableName}.csv
+                    </button>
+                  )}
+                </div>
+
+                {parsedSheets[activeSheetIdx] && (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {parsedSheets[activeSheetIdx].columns.map((c) => (
+                        <span
+                          key={c.name}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted border border-border/60"
+                        >
+                          {c.name}: <span className="text-primary">{c.sqlType}</span>
+                        </span>
+                      ))}
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-muted/30 p-2.5 text-[11px] font-mono leading-relaxed">
+                      {parsedSheets[activeSheetIdx].csv.split("\n").slice(0, 6).join("\n")}
+                    </pre>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-1">
+              <label className="text-xs font-medium text-muted-foreground block">
+                Import Destination
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSheetTargetMode("existing_db")}
+                  className={`p-3 rounded-lg border text-left text-xs transition-all ${
+                    sheetTargetMode === "existing_db"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-primary/40"
+                  }`}
+                >
+                  <p className="font-semibold">Import into PostgreSQL / MySQL</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Auto-creates tables, inserts CSV rows, and scans into DataLens.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSheetTargetMode("schema_only")}
+                  className={`p-3 rounded-lg border text-left text-xs transition-all ${
+                    sheetTargetMode === "schema_only"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-primary/40"
+                  }`}
+                >
+                  <p className="font-semibold">Schema-Only Connection</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Registers inferred schema in DataLens without writing to a DB.
+                  </p>
+                </button>
+              </div>
+
+              {sheetTargetMode === "existing_db" && (
+                <div className="space-y-2 pt-1">
+                  {savedConnections.length > 0 && (
+                    <select
+                      value={sheetTargetConnId}
+                      onChange={(e) => setSheetTargetConnId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-md border border-input bg-background text-xs"
+                    >
+                      <option value="">Select saved PostgreSQL / MySQL connection…</option>
+                      {savedConnections.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.provider})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <Input
+                    placeholder="Or paste target postgresql:// or mysql:// URI directly…"
+                    value={sheetCustomUri}
+                    onChange={(e) => setSheetCustomUri(e.target.value)}
+                    className="h-10 font-mono text-xs"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        ) : /* Local Bridge Tab (live outbound HTTPS sync from user's laptop) */
+        inputMode === "bridge" ? (
           <div className="space-y-4 p-5 rounded-xl border bg-card/60">
             <div>
               <p className="text-sm font-semibold">Live Local Bridge (No .sql Upload · No Ngrok)</p>

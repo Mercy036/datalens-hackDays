@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const DASHBOARD_GENERATOR_VERSION = 2;
+export const DASHBOARD_GENERATOR_VERSION = 4;
 
 export const ChartTypeSchema = z.enum([
   "kpi",

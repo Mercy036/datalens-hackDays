@@ -8,6 +8,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -15,20 +16,27 @@ import {
   DatabaseZap,
   ExternalLink,
   Loader2,
+  Paperclip,
   Play,
+  Plus,
   RefreshCw,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
+  Table2,
   Trash2,
   User,
   Wrench,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { Badge } from "@/src/components/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@/src/components/ui/popover";
 import { checkEmbeddingStatus, embedDocumentationData } from "@/src/actions/chat";
+import { getConnectionMetadataAction } from "@/src/actions/db";
 import { executeInlineChatSqlAction } from "@/src/actions/dashboardAgent";
 import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
@@ -332,10 +340,24 @@ function CodeBlock({
   );
 }
 
-export function ChatTab({ connectionId }: { connectionId: string }) {
+export function ChatTab({
+  connectionId,
+  contextTables: controlledContextTables,
+  onContextTablesChange,
+  availableTables: providedAvailableTables,
+}: {
+  connectionId: string;
+  contextTables?: string[];
+  onContextTablesChange?: (tables: string[]) => void;
+  availableTables?: string[];
+}) {
   const STORAGE_KEY = `datalens_chat_agent_v2_${connectionId}`;
   const [input, setInput] = useState("");
   const [hasLoadedHistory, setHasLoadedHistory] = useState(false);
+  const [internalContextTables, setInternalContextTables] = useState<string[]>([]);
+  const [fetchedTables, setFetchedTables] = useState<string[]>([]);
+  const [contextPickerOpen, setContextPickerOpen] = useState(false);
+  const [contextSearch, setContextSearch] = useState("");
   const [indexStatus, setIndexStatus] = useState<{
     embedded: boolean;
     total: number;
@@ -343,6 +365,34 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
   }>({ embedded: false, total: 0, embeddedCount: 0 });
   const [isSyncingIndex, setIsSyncingIndex] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const activeContextTables = controlledContextTables ?? internalContextTables;
+  const setActiveContextTables = (next: string[]) => {
+    if (onContextTablesChange) {
+      onContextTablesChange(next);
+    } else {
+      setInternalContextTables(next);
+    }
+  };
+  const toggleContextTable = (tbl: string) => {
+    const next = activeContextTables.includes(tbl)
+      ? activeContextTables.filter((t) => t !== tbl)
+      : [...activeContextTables, tbl];
+    setActiveContextTables(next);
+  };
+
+  const allAvailableTables = providedAvailableTables && providedAvailableTables.length > 0
+    ? providedAvailableTables
+    : fetchedTables;
+
+  useEffect(() => {
+    if (providedAvailableTables && providedAvailableTables.length > 0) return;
+    getConnectionMetadataAction(connectionId).then((res) => {
+      if (res.success && res.data?.snapshot) {
+        setFetchedTables(res.data.snapshot.tables.map((t) => `${t.schema}.${t.name}`));
+      }
+    });
+  }, [connectionId, providedAvailableTables]);
 
   const { messages, sendMessage, status, setMessages, stop } = useChat({
     transport: new DefaultChatTransport({
@@ -406,7 +456,15 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
     const text = (textOverride ?? input).trim();
     if (!text || isBusy) return;
     setInput("");
-    await sendMessage({ text });
+    await sendMessage(
+      { text },
+      {
+        body: {
+          connectionId,
+          contextTables: activeContextTables,
+        },
+      }
+    );
   };
 
   const handleSyncIndex = async () => {
@@ -707,41 +765,146 @@ export function ChatTab({ connectionId }: { connectionId: string }) {
         )}
       </div>
 
-      {/* Input */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleSend();
-        }}
-        className="flex items-center gap-2 p-3 border-t border-border bg-muted/20"
-      >
-        <Input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          disabled={isBusy}
-          placeholder="Ask about tables, relationships, data quality, or request validated SQL..."
-          className="h-10 text-sm bg-background"
-        />
-        {isBusy ? (
-          <ActionTooltip label="Stop generating the current response">
-            <Button type="button" variant="outline" onClick={() => stop()} className="h-10 px-4 text-xs">
-              Stop
-            </Button>
-          </ActionTooltip>
-        ) : (
-          <ActionTooltip label="Send message to the schema chat agent">
-            <Button
-              type="submit"
-              disabled={!input.trim()}
-              size="icon"
-              className="h-10 w-10 shrink-0"
-              aria-label="Send message"
+      {/* Context Bar + Input */}
+      <div className="border-t border-border bg-muted/20">
+        <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5 pb-1">
+          <Popover open={contextPickerOpen} onOpenChange={setContextPickerOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border border-border/80 bg-background hover:border-primary/40 hover:text-primary text-[11px] font-medium text-muted-foreground transition-colors"
+              >
+                <Paperclip className="w-3 h-3" />
+                Add Table Context
+                {activeContextTables.length > 0 && (
+                  <span className="px-1.5 py-0 rounded-full bg-primary/15 text-primary text-[10px] tabular-nums">
+                    {activeContextTables.length}
+                  </span>
+                )}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-72 p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-foreground">
+                  Pin Tables as Context
+                </span>
+                {activeContextTables.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveContextTables([])}
+                    className="text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="w-3 h-3 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={contextSearch}
+                  onChange={(e) => setContextSearch(e.target.value)}
+                  placeholder="Filter tables…"
+                  className="w-full h-7 pl-7 pr-2 rounded-md border border-border bg-background text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                />
+              </div>
+              <div className="max-h-52 overflow-y-auto space-y-0.5">
+                {allAvailableTables
+                  .filter((t) =>
+                    t.toLowerCase().includes(contextSearch.trim().toLowerCase())
+                  )
+                  .map((tbl) => {
+                    const checked = activeContextTables.includes(tbl);
+                    return (
+                      <button
+                        key={tbl}
+                        type="button"
+                        onClick={() => toggleContextTable(tbl)}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs font-mono transition-colors ${
+                          checked
+                            ? "bg-primary/10 text-primary font-medium"
+                            : "hover:bg-muted/60 text-foreground/85"
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Table2 className="w-3 h-3 shrink-0 opacity-70" />
+                          <span className="truncate">{tbl}</span>
+                        </span>
+                        {checked ? (
+                          <Check className="w-3.5 h-3.5 text-primary shrink-0" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                {allAvailableTables.length === 0 && (
+                  <p className="text-[11px] text-muted-foreground text-center py-4">
+                    No tables found.
+                  </p>
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          {activeContextTables.map((tbl) => (
+            <span
+              key={tbl}
+              className="inline-flex items-center gap-1 h-6 pl-2 pr-1.5 rounded-full bg-primary/10 border border-primary/25 text-primary text-[11px] font-mono"
             >
-              <Send className="w-4 h-4" />
-            </Button>
-          </ActionTooltip>
-        )}
-      </form>
+              <Table2 className="w-2.5 h-2.5 shrink-0" />
+              <span className="max-w-[160px] truncate">{tbl}</span>
+              <button
+                type="button"
+                onClick={() => toggleContextTable(tbl)}
+                className="p-0.5 rounded-full hover:bg-primary/20 transition-colors"
+                aria-label={`Remove ${tbl} from context`}
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSend();
+          }}
+          className="flex items-center gap-2 p-3 pt-2"
+        >
+          <Input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            disabled={isBusy}
+            placeholder={
+              activeContextTables.length > 0
+                ? `Ask about ${activeContextTables.slice(0, 2).join(", ")}${activeContextTables.length > 2 ? ` +${activeContextTables.length - 2} more` : ""}…`
+                : "Ask about tables, relationships, data quality, or request validated SQL..."
+            }
+            className="h-10 text-sm bg-background"
+          />
+          {isBusy ? (
+            <ActionTooltip label="Stop generating the current response">
+              <Button type="button" variant="outline" onClick={() => stop()} className="h-10 px-4 text-xs">
+                Stop
+              </Button>
+            </ActionTooltip>
+          ) : (
+            <ActionTooltip label="Send message to the schema chat agent">
+              <Button
+                type="submit"
+                disabled={!input.trim()}
+                size="icon"
+                className="h-10 w-10 shrink-0"
+                aria-label="Send message"
+              >
+                <Send className="w-4 h-4" />
+              </Button>
+            </ActionTooltip>
+          )}
+        </form>
+      </div>
     </div>
   );
 }

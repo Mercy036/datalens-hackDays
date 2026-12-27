@@ -35,6 +35,7 @@ import { authClient } from "@/src/components/landing/auth";
 import { getUserConnections } from "@/src/actions/db";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
+import { SourceSwitcher } from "./SourceSwitcher";
 import { cn } from "@/src/lib/utils";
 
 const DEMO_ID = "demo-neon-db";
@@ -398,40 +399,22 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
         {/* Compact Database Switcher */}
         {showLabels ? (
           <div className="px-2.5 pb-2.5 shrink-0">
-            <ActionTooltip
-              side="right"
-              label={`Active source (${dbSubtitle}). Switching updates every view globally.`}
-            >
-              <div className="relative">
-                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <select
-                  value={lastConnId}
-                  onChange={(e) => handleSwitchDatabase(e.target.value)}
-                  className="w-full appearance-none h-8 pl-5.5 pr-6 rounded-lg border border-border/70 bg-background/70 hover:bg-background text-[12px] font-medium text-foreground truncate focus:outline-none focus:ring-1 focus:ring-ring transition-colors cursor-pointer"
-                  aria-label="Switch active database"
-                >
-                  <option value={DEMO_ID}>Demo eCommerce</option>
-                  {connections.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronsUpDown className="pointer-events-none w-3 h-3 text-muted-foreground/70 absolute right-2 top-1/2 -translate-y-1/2" />
-              </div>
-            </ActionTooltip>
+            <SourceSwitcher
+              variant="sidebar"
+              activeId={lastConnId}
+              connections={connections}
+              onSelect={handleSwitchDatabase}
+            />
           </div>
         ) : (
           <div className="px-2 pb-2 flex justify-center shrink-0">
-            <ActionTooltip
-              side="right"
-              label={`${activeConnection?.name || "Demo eCommerce"} (${dbSubtitle})`}
-            >
-              <div className="relative w-8 h-8 rounded-lg border border-border/60 bg-background/60 flex items-center justify-center">
-                <Database className="w-3.5 h-3.5 text-muted-foreground" />
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-sidebar" />
-              </div>
-            </ActionTooltip>
+            <SourceSwitcher
+              variant="sidebar"
+              collapsed
+              activeId={lastConnId}
+              connections={connections}
+              onSelect={handleSwitchDatabase}
+            />
           </div>
         )}
 

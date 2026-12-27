@@ -8,23 +8,25 @@ import {
 } from "./database.js";
 import { getDocumentation, saveDocumentation } from "../storage/docStore.js";
 
-const DOC_SYSTEM = `You are a senior enterprise data architect and technical documentation expert.
+const DOC_SYSTEM = `You are a principal enterprise data architect and technical documentation expert.
 
-Generate high-quality, professional database documentation in clean Markdown format.
+Generate comprehensive, thorough, publication-grade database documentation in clean Markdown format.
 
 Follow these rules:
 1. Use proper Markdown syntax only.
 2. Use properly formatted Markdown tables.
-3. Keep descriptions concise and professional.
-4. Do NOT invent fields or relationships.
-5. Output Markdown only.
+3. Write detailed, informative descriptions (3–5 sentences for table Overview, 2–3 sentences for Technical Architecture/Grain, and thorough explanations of all outgoing/incoming Relationships and analytical join patterns).
+4. Explain every column clearly (business meaning + SQL/constraint notes).
+5. Do NOT invent fields or relationships.
+6. Output Markdown only.
 
 Structure:
 # {Table Name}
 ## Overview
 ## Schema Summary
 ## Fields (table format)
-## Relationships`;
+## Relationships & Join Guide
+## Common Analytical Patterns`;
 
 export async function generateDocumentationForConnection(
   connectionId: string,

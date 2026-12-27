@@ -280,7 +280,7 @@ INSTRUCTIONS:
 2. Map out ALL core business tables, their numeric measures, temporal columns, categorical dimensions, and foreign-key relationships. Ignore internal auth/migration tables unless requested.
 3. Add comprehensive global filters via \`add_dashboard_filter\` (date_range on every key temporal column + search/select on key status/category columns).
 4. **DO NOT artificially restrict the number of charts or insights!** Build EVERY genuinely useful insight supported by the schema in the first go, calling tools in parallel batches when possible:
-   - \`kpis\`: Record count KPIs for every business table, SUM/AVG KPIs for key numeric measures, distinct FK entity counts.
+   - \`kpis\`: Create ONLY high-signal, executive business KPIs (4–8 total). Prioritize financial/operational sums & averages (e.g., Total Salary, Average Salary, Total Expenditure, Total Revenue, Order Value) and core primary entity counts (e.g., Total Employees, Total Customers, Total Orders, Total Departments). NEVER create noisy KPIs for lookup/junction/mapping tables (like titles, roles, department_employee, tags, logs) or generic/identifier columns (like emp_no, dept_no, code, or raw "value").
    - \`trends\`: Monthly volume area/line charts AND composed (bar volume + line measure) charts for every table with dates.
    - \`breakdowns\`: Pie/bar distributions for categorical columns, measure-by-category aggregations (e.g., total amount by status), and record volume across tables.
    - \`relationships\`: Cross-table FK JOIN rankings (bar charts linking child → parent tables), scatter correlations for numeric pairs, and radar multi-metric comparisons.

@@ -8,6 +8,7 @@ import {
   type EvalHistoryDTO,
 } from "@/src/actions/enterprise";
 import { Button } from "@/src/components/ui/button";
+import { InfoTip } from "@/src/components/ui/info-tip";
 import { CheckCircle2, Loader2, Play, XCircle } from "lucide-react";
 import { cn } from "@/src/lib/utils";
 import { toast } from "sonner";
@@ -60,7 +61,10 @@ export default function AiEvaluationsPage({
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">AI Evaluations</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-semibold tracking-tight">AI Evaluations</h1>
+              <InfoTip label="Automated regression test suite that verifies SQL safety, hybrid search retrieval, intent routing, and privacy enforcement against the live codebase." />
+            </div>
             <p className="text-sm text-muted-foreground mt-0.5">
               Real executed regression checks for SQL safety, RAG/BM25 retrieval, glossary resolution, intent routing, and Zero-Row Privacy. Zero fabricated scores.
             </p>
@@ -83,19 +87,41 @@ export default function AiEvaluationsPage({
             {/* Score Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
               <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                <p className="text-[11px] text-muted-foreground">Overall Score</p>
+                <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                  Overall Score
+                  <InfoTip label="Percentage of all evaluation test cases that passed in this run." />
+                </p>
                 <p className="text-2xl font-semibold tabular-nums mt-0.5">{active.overallScore}%</p>
               </div>
               {(
                 [
-                  ["SQL Safety", active.suites.sql_safety],
-                  ["RAG Retrieval", active.suites.rag_retrieval],
-                  ["Intent Routing", active.suites.intent_routing],
-                  ["Privacy Guard", active.suites.privacy_guard],
+                  [
+                    "SQL Safety",
+                    active.suites.sql_safety,
+                    "Tests that read-only SQL validation blocks DDL/DML mutations, multi-statement injections, and forbidden functions while allowing valid SELECT/WITH queries.",
+                  ],
+                  [
+                    "RAG Retrieval",
+                    active.suites.rag_retrieval,
+                    "Tests Hybrid RAG (pgvector + BM25 + Reciprocal Rank Fusion + FK expansion) accuracy on retrieving the right schema context.",
+                  ],
+                  [
+                    "Intent Routing",
+                    active.suites.intent_routing,
+                    "Tests whether user questions are accurately classified into schema exploration, SQL generation, quality audit, or glossary lookup intents.",
+                  ],
+                  [
+                    "Privacy Guard",
+                    active.suites.privacy_guard,
+                    "Verifies assertNoRowLevelData() and secret redaction block raw row values and database URIs from reaching external AI providers.",
+                  ],
                 ] as const
-              ).map(([label, stat]) => (
+              ).map(([label, stat, tip]) => (
                 <div key={label} className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                  <p className="text-[11px] text-muted-foreground">{label}</p>
+                  <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                    {label}
+                    <InfoTip label={tip} />
+                  </p>
                   <p className="text-2xl font-semibold tabular-nums mt-0.5">
                     {stat.accuracyPct}%
                     <span className="text-xs font-normal text-muted-foreground ml-1.5">

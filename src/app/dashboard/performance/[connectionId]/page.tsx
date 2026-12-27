@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
 import { analyzeSqlPlanAction } from "@/src/actions/enterprise";
 import type {
@@ -39,8 +39,18 @@ function PlanNodeView({ node, depth = 0 }: { node: ParsedPlanNode; depth?: numbe
           )}
         </div>
         <div className="flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
-          {node.totalCost !== undefined && <span>cost: {node.totalCost.toFixed(1)}</span>}
-          {node.planRows !== undefined && <span>est rows: {node.planRows.toLocaleString()}</span>}
+          {node.totalCost !== undefined && (
+            <span className="inline-flex items-center gap-1">
+              cost: {node.totalCost.toFixed(1)}
+              <InfoTip label="Planner's estimated cumulative cost for this node and its child steps (in arbitrary planner units, not milliseconds). Lower is cheaper." />
+            </span>
+          )}
+          {node.planRows !== undefined && (
+            <span className="inline-flex items-center gap-1">
+              est rows: {node.planRows.toLocaleString()}
+              <InfoTip label="Estimated number of rows the query planner expects this step to output based on table statistics." />
+            </span>
+          )}
         </div>
       </div>
       {node.filter && (
@@ -69,6 +79,14 @@ export default function SqlPerformancePage({
   const [analysis, setAnalysis] = useState<SqlPerformanceAnalysis | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(136, Math.min(el.scrollHeight, 420))}px`;
+  }, [sql]);
 
   const handleAnalyze = async () => {
     if (!sql.trim()) return;
@@ -124,11 +142,12 @@ export default function SqlPerformancePage({
             </Button>
           </div>
           <textarea
+            ref={textareaRef}
             value={sql}
             onChange={(e) => setSql(e.target.value)}
             rows={6}
             spellCheck={false}
-            className="w-full rounded-lg border border-border bg-background/90 p-3 font-mono text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-ring"
+            className="w-full min-h-[136px] resize-none rounded-lg border border-border bg-background/90 p-3 font-mono text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {error && (
             <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-center gap-2">
@@ -143,7 +162,10 @@ export default function SqlPerformancePage({
             {/* Summary Metrics */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                <p className="text-[11px] text-muted-foreground">Complexity Score</p>
+                <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                  Complexity Score
+                  <InfoTip label="0–100 heuristic score measuring how heavy the query plan is based on joins, sequential scans, sorts, and aggregations. Higher means more expensive or complex execution." />
+                </p>
                 <p className="text-2xl font-semibold tabular-nums mt-0.5">
                   {analysis.complexityScore}
                   <span className="text-xs font-normal text-muted-foreground ml-1.5 uppercase">
@@ -152,17 +174,26 @@ export default function SqlPerformancePage({
                 </p>
               </div>
               <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                <p className="text-[11px] text-muted-foreground">Estimated Cost</p>
+                <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                  Estimated Cost
+                  <InfoTip label="The database query planner's estimated total work (disk I/O + CPU cost units, NOT milliseconds or dollars). Compare relative costs before and after indexing — lower is faster." />
+                </p>
                 <p className="text-2xl font-semibold tabular-nums mt-0.5">
                   {analysis.estimatedTotalCost !== null ? analysis.estimatedTotalCost.toFixed(1) : "—"}
                 </p>
               </div>
               <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                <p className="text-[11px] text-muted-foreground">Bottlenecks</p>
+                <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                  Bottlenecks
+                  <InfoTip label="Slow or risky operations spotted in the execution plan — such as full Sequential Scans on large tables, Nested Loops without indexes, or expensive in-memory Sorts." />
+                </p>
                 <p className="text-2xl font-semibold tabular-nums mt-0.5">{analysis.bottlenecks.length}</p>
               </div>
               <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
-                <p className="text-[11px] text-muted-foreground">Index Suggestions</p>
+                <p className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                  Index Suggestions
+                  <InfoTip label="Suggested CREATE INDEX DDL statements for unindexed foreign keys or filter columns involved in this query. Never auto-applied — review write-overhead trade-offs before running." />
+                </p>
                 <p className="text-2xl font-semibold tabular-nums mt-0.5">{analysis.indexRecommendations.length}</p>
               </div>
             </div>
@@ -177,6 +208,7 @@ export default function SqlPerformancePage({
                 <div className="flex items-center gap-2">
                   <Gauge className="w-4 h-4 text-muted-foreground" />
                   <h2 className="text-sm font-semibold">Execution Plan Tree (Estimated)</h2>
+                  <InfoTip label="Step-by-step tree showing how the database engine plans to scan, filter, sort, and join tables from child nodes (bottom) up to the root result." />
                 </div>
                 <PlanNodeView node={analysis.planTree} />
               </div>
@@ -184,7 +216,10 @@ export default function SqlPerformancePage({
 
             {/* Bottlenecks */}
             <div className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-3">
-              <h2 className="text-sm font-semibold">Performance Findings</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">Performance Findings</h2>
+                <InfoTip label="Structural bottlenecks detected from the estimated execution plan and schema metadata, ranked by severity (critical, warning, info)." />
+              </div>
               {analysis.bottlenecks.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No obvious structural bottlenecks detected.</p>
               ) : (
@@ -219,7 +254,10 @@ export default function SqlPerformancePage({
 
             {/* Index Recommendations */}
             <div className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-3">
-              <h2 className="text-sm font-semibold">Index Recommendations (Never Auto-Applied)</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-semibold">Index Recommendations (Never Auto-Applied)</h2>
+                <InfoTip label="Creating an index speeds up SELECT joins and WHERE lookups, at the trade-off of extra disk storage and slightly slower INSERT/UPDATE/DELETE writes." />
+              </div>
               {analysis.indexRecommendations.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No unindexed foreign keys found among referenced tables.</p>
               ) : (

@@ -26,6 +26,7 @@ import {
   Table2,
   Zap,
 } from "lucide-react";
+import { InfoTip } from "../../../../components/ui/info-tip";
 
 const DEMO_ID = "demo-neon-db";
 
@@ -129,6 +130,7 @@ export default function ImpactSimulatorDynamicPage({ params }: { params: Promise
               <span className="text-xs bg-amber-500/10 text-amber-600 border border-amber-500/30 px-2 py-1 rounded-full">
                 What If?
               </span>
+              <InfoTip label="Simulates dropping or renaming tables/columns against stored FK constraints, lineage paths, and workspace routes without touching your live database." />
             </h1>
             <p className="text-sm text-muted-foreground mt-1">
               Simulate dropping or renaming tables/columns before you make the change. See FK blast radius, lineage, and affected API endpoints.
