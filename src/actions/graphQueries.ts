@@ -1,13 +1,13 @@
 "use server";
 
-import { getSession } from "../lib/neo4j";
+import { getSessionForConnection } from "../lib/neo4j";
 
 /**
  * Finds the shortest path between two specific tables.
  * Useful for LLMs to trace how to join two distant tables across foreign keys.
  */
 export async function findShortestPathBetweenEntities(sourceTableName: string, targetTableName: string, connectionId: string) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const result = await session.executeRead((tx: any) =>
             tx.run(`
@@ -30,7 +30,7 @@ export async function findShortestPathBetweenEntities(sourceTableName: string, t
  * Useful for building precise context windows for SQL generation.
  */
 export async function getRelatedTables(entityName: string, connectionId: string) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const result = await session.executeRead((tx: any) =>
             tx.run(`
@@ -51,7 +51,7 @@ export async function getRelatedTables(entityName: string, connectionId: string)
  * Highly optimized context string intended to be injected directly into LLM prompts.
  */
 export async function getEntitySchemaContext(entityName: string, connectionId: string) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         // Query extracts the table, its fields, and any fields it references
         const result = await session.executeRead((tx: any) =>
@@ -107,7 +107,7 @@ export async function getColumnLineage(
     columnName: string,
     connectionId: string
 ) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const downstreamResult = await session.executeRead((tx: any) =>
             tx.run(`
@@ -160,7 +160,7 @@ export async function getColumnLineage(
  * Returns all column-level FK edges for a connection (from Neo4j graph).
  */
 export async function getColumnLevelEdges(connectionId: string): Promise<ColumnLineageEdge[]> {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const result = await session.executeRead((tx: any) =>
             tx.run(`

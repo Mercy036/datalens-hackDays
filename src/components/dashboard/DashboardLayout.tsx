@@ -6,40 +6,161 @@ import {
   LayoutDashboard,
   Table2,
   BarChart3,
-  ShieldCheck,
   GitBranch,
   MessageSquare,
-  Settings,
   Database,
-  ChevronLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ChevronsUpDown,
   Menu,
   X,
-  PlusCircle,
+  Plus,
   CodeXml,
   LogOut,
   Sparkles,
   ShieldAlert,
   Gamepad2,
+  BookOpen,
+  FlaskConical,
+  Gauge,
+  GitCommitHorizontal,
+  Layers,
+  Plug,
+  Sigma,
+  Users,
 } from "lucide-react";
 import { ThemeToggle } from "../theme-toggle";
 import { useState, useEffect } from "react";
 import { authClient } from "@/src/components/landing/auth";
+import { getUserConnections } from "@/src/actions/db";
+import type { SafeConnectionDTO } from "@/src/lib/security/connections";
+import { ActionTooltip } from "@/src/components/ui/info-tip";
+import { cn } from "@/src/lib/utils";
+
+const DEMO_ID = "demo-neon-db";
+const CONNECTIONS_CACHE_TTL_MS = 60_000;
+const connectionsCache = new Map<string, { data: SafeConnectionDTO[]; fetchedAt: number }>();
+
+const SCOPED_ROUTE_PREFIXES = [
+  "/dashboard/tables/",
+  "/dashboard/quality/",
+  "/dashboard/lineage/",
+  "/dashboard/playground/",
+  "/dashboard/impact/",
+  "/dashboard/studio/",
+  "/dashboard/chat/",
+  "/dashboard/intelligence/",
+  "/dashboard/glossary/",
+  "/dashboard/changes/",
+  "/dashboard/integrations/",
+  "/dashboard/performance/",
+  "/dashboard/metrics/",
+  "/dashboard/evaluations/",
+  "/dashboard/team/",
+];
+
+function extractConnectionIdFromPath(pathname: string): string | null {
+  for (const prefix of SCOPED_ROUTE_PREFIXES) {
+    if (pathname.startsWith(prefix)) {
+      const rest = pathname.slice(prefix.length);
+      const id = rest.split("/")[0];
+      if (id) return decodeURIComponent(id);
+    }
+  }
+  return null;
+}
+
+function getInitials(name?: string | null, email?: string | null): string {
+  const source = name?.trim() || email?.trim() || "U";
+  const parts = source.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase();
+}
 
 const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [lastConnId, setLastConnId] = useState<string | null>(null);
+  const [lastConnId, setLastConnId] = useState<string>(DEMO_ID);
+  const [connections, setConnections] = useState<SafeConnectionDTO[]>([]);
   const pathname = usePathname();
   const router = useRouter();
+  const { data: session } = authClient.useSession();
 
   useEffect(() => {
     setIsMobileMenuOpen(false);
-    
-    const storedId = localStorage.getItem("last_connection_id");
-    if (storedId) {
-      setLastConnId(storedId);
+    const urlConnId = extractConnectionIdFromPath(pathname);
+    if (urlConnId) {
+      setLastConnId(urlConnId);
+      try {
+        localStorage.setItem("last_connection_id", urlConnId);
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+
+    try {
+      const storedId = localStorage.getItem("last_connection_id");
+      if (storedId) setLastConnId(storedId);
+    } catch {
+      // ignore storage errors
     }
   }, [pathname]);
+
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) {
+      setConnections([]);
+      return;
+    }
+
+    let cancelled = false;
+    const load = (force = false) => {
+      const cached = connectionsCache.get(userId);
+      if (!force && cached && Date.now() - cached.fetchedAt < CONNECTIONS_CACHE_TTL_MS) {
+        setConnections(cached.data);
+        return;
+      }
+      getUserConnections(userId).then((res) => {
+        if (cancelled) return;
+        if (res.success && res.data) {
+          connectionsCache.set(userId, { data: res.data, fetchedAt: Date.now() });
+          setConnections(res.data);
+        }
+      });
+    };
+
+    load(false);
+    const onRefresh = () => load(true);
+    window.addEventListener("datalens:connections-updated", onRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("datalens:connections-updated", onRefresh);
+    };
+  }, [session?.user?.id]);
+
+  const handleSwitchDatabase = (newConnId: string) => {
+    if (!newConnId) return;
+    setLastConnId(newConnId);
+    try {
+      localStorage.setItem("last_connection_id", newConnId);
+    } catch {
+      // ignore
+    }
+
+    if (pathname === "/dashboard") {
+      window.dispatchEvent(new CustomEvent("datalens:connection-changed", { detail: newConnId }));
+      return;
+    }
+
+    for (const prefix of SCOPED_ROUTE_PREFIXES) {
+      if (pathname.startsWith(prefix)) {
+        router.push(`${prefix}${encodeURIComponent(newConnId)}`);
+        return;
+      }
+    }
+    router.push(`/dashboard/tables/${encodeURIComponent(newConnId)}`);
+  };
 
   const handleLogout = async () => {
     await authClient.signOut({
@@ -51,165 +172,391 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
     });
   };
 
-  const navItems = [
-    { label: "Overview", icon: LayoutDashboard, path: "/dashboard", base: "/dashboard", exact: true },
-    { 
-      label: "Tables", 
-      icon: Table2, 
-      path: lastConnId ? `/dashboard/tables/${lastConnId}` : "/dashboard/tables",
-      base: "/dashboard/tables"
+  const activeConnection = connections.find((c) => c.id === lastConnId) ?? null;
+
+  const navGroups = [
+    {
+      label: "Workspace",
+      items: [
+        {
+          label: "Dashboard",
+          desc: "Auto-built charts, filters, prompt builder, and per-chart Q&A",
+          icon: LayoutDashboard,
+          path: "/dashboard",
+          base: "/dashboard",
+          exact: true,
+        },
+        {
+          label: "Chat",
+          desc: "Ask questions about your schema in Zero-Row Privacy Mode",
+          icon: MessageSquare,
+          path: `/dashboard/chat/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/chat",
+        },
+        {
+          label: "SQL Studio",
+          desc: "Convert plain English into validated read-only SQL and charts",
+          icon: Sparkles,
+          path: `/dashboard/studio/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/studio",
+        },
+      ],
     },
-    { label: "Data Quality", icon: BarChart3, path: lastConnId ? `/dashboard/quality/${lastConnId}` : "/dashboard/quality", base: "/dashboard/quality" },
-    // { label: "Compliance", icon: ShieldCheck, path: "/dashboard/compliance", base: "/dashboard/compliance" },
-    { label: "Lineage", icon: GitBranch, path: lastConnId ? `/dashboard/lineage/${lastConnId}` : "/dashboard/lineage", base: "/dashboard/lineage" },
-    { label: "Interactive Playground", icon: Gamepad2, path: lastConnId ? `/dashboard/playground/${lastConnId}` : "/dashboard/playground", base: "/dashboard/playground" },
-    { label: "Impact Simulator", icon: ShieldAlert, path: lastConnId ? `/dashboard/impact/${lastConnId}` : "/dashboard/impact", base: "/dashboard/impact" },
-    { label: "Text-to-SQL", icon: Sparkles, path: lastConnId ? `/dashboard/studio/${lastConnId}` : "/dashboard/studio", base: "/dashboard/studio" },
-    { label: "Query Runner", icon: CodeXml, path: "/dashboard/query", base: "/dashboard/query" }
-//    { label: "AI Chat", icon: MessageSquare, path: "/dashboard/chat", base: "/dashboard/chat" },
-    // { label: "Settings", icon: Settings, path: "/dashboard/settings", base: "/dashboard/settings" },
+    {
+      label: "Intelligence",
+      items: [
+        {
+          label: "Semantics",
+          desc: "Business domains, entity classifications, review queue & coverage",
+          icon: Layers,
+          path: `/dashboard/intelligence/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/intelligence",
+        },
+        {
+          label: "Tables",
+          desc: "Tables, columns, indexes, and Data Dictionary",
+          icon: Table2,
+          path: `/dashboard/tables/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/tables",
+        },
+        {
+          label: "Glossary",
+          desc: "Business terms, synonyms, and definitions",
+          icon: BookOpen,
+          path: `/dashboard/glossary/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/glossary",
+        },
+        {
+          label: "Metrics",
+          desc: "Reusable Metric Registry, dependencies & impact scan",
+          icon: Sigma,
+          path: `/dashboard/metrics/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/metrics",
+        },
+      ],
+    },
+    {
+      label: "Engineering",
+      items: [
+        {
+          label: "Performance",
+          desc: "EXPLAIN plan analyzer, bottlenecks & index suggestions",
+          icon: Gauge,
+          path: `/dashboard/performance/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/performance",
+        },
+        {
+          label: "Lineage",
+          desc: "Entity-relationship diagram and column lineage",
+          icon: GitBranch,
+          path: `/dashboard/lineage/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/lineage",
+        },
+        {
+          label: "Quality",
+          desc: "Deterministic structural health audit",
+          icon: BarChart3,
+          path: `/dashboard/quality/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/quality",
+        },
+        {
+          label: "Changes",
+          desc: "Versioned schema snapshots and structural diffs",
+          icon: GitCommitHorizontal,
+          path: `/dashboard/changes/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/changes",
+        },
+        {
+          label: "Playground",
+          desc: "Simulate schema changes and new links",
+          icon: Gamepad2,
+          path: `/dashboard/playground/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/playground",
+        },
+        {
+          label: "Impact",
+          desc: "Preview downstream blast radius",
+          icon: ShieldAlert,
+          path: `/dashboard/impact/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/impact",
+        },
+        {
+          label: "Query",
+          desc: "Run read-only SQL queries directly",
+          icon: CodeXml,
+          path: "/dashboard/query",
+          base: "/dashboard/query",
+        },
+      ],
+    },
+    {
+      label: "Governance",
+      items: [
+        {
+          label: "Evaluations",
+          desc: "Real AI evaluation runs & regression history",
+          icon: FlaskConical,
+          path: `/dashboard/evaluations/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/evaluations",
+        },
+        {
+          label: "Team",
+          desc: "Workspace roles, comments & audit trail",
+          icon: Users,
+          path: `/dashboard/team/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/team",
+        },
+        {
+          label: "MCP",
+          desc: "MCP server config, provider status, and privacy policy",
+          icon: Plug,
+          path: `/dashboard/integrations/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/integrations",
+        },
+      ],
+    },
   ];
+
+  const showLabels = !collapsed || isMobileMenuOpen;
+  const userInitials = getInitials(session?.user?.name, session?.user?.email);
+  const dbSubtitle = activeConnection
+    ? `${activeConnection.provider} · ${activeConnection.environment}`
+    : "postgres · demo";
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
+      {/* Mobile Backdrop */}
       <div
-        className={`fixed inset-0 z-40 bg-background/80 backdrop-blur-sm lg:hidden transition-opacity ${
+        className={cn(
+          "fixed inset-0 z-40 bg-background/60 backdrop-blur-[2px] lg:hidden transition-opacity duration-200",
           isMobileMenuOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
+        )}
         onClick={() => setIsMobileMenuOpen(false)}
       />
 
+      {/* Compact Rounded Floating Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col bg-sidebar border-r border-sidebar-border transition-all duration-300 lg:static lg:translate-x-0 ${
-          isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
-        } ${collapsed ? "lg:w-16" : "lg:w-64"}`}
+        className={cn(
+          "fixed inset-y-2.5 left-2.5 z-50 flex flex-col rounded-2xl border border-border/70 bg-sidebar shadow-[0_4px_24px_-12px_rgba(0,0,0,0.1)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)] transition-[width,transform] duration-200 ease-out lg:sticky lg:top-2.5 lg:my-2.5 lg:ml-2.5 lg:h-[calc(100vh-1.25rem)] lg:translate-x-0 shrink-0",
+          isMobileMenuOpen ? "translate-x-0 w-[224px]" : "-translate-x-[calc(100%+1rem)] w-[224px]",
+          collapsed ? "lg:w-[56px]" : "lg:w-[212px]"
+        )}
       >
-        <div className="flex items-center justify-between h-16 px-4 border-b border-sidebar-border">
-          <Link href="/" className="flex items-center gap-3 select-none">
-            <Database className="w-5 h-5 text-primary shrink-0" />
-            {(!collapsed || isMobileMenuOpen) && (
-              <span className="text-sm font-bold tracking-tight text-sidebar-accent-foreground whitespace-nowrap">
-                DataLens AI
+        {/* Brand Row */}
+        <div
+          className={cn(
+            "flex items-center h-12 shrink-0",
+            showLabels ? "justify-between px-3" : "justify-center px-2"
+          )}
+        >
+          {showLabels ? (
+            <Link href="/" className="flex items-center gap-2 select-none min-w-0">
+              <span className="w-6 h-6 rounded-md bg-foreground text-background flex items-center justify-center shrink-0">
+                <Database className="w-3.5 h-3.5 stroke-[2]" />
               </span>
-            )}
-          </Link>
-          <button 
-            className="lg:hidden p-1"
-            onClick={() => setIsMobileMenuOpen(false)}
-          >
-            <X className="w-5 h-5" />
-          </button>
+              <span className="text-[13.5px] font-semibold tracking-tight text-foreground truncate">
+                DataLens
+              </span>
+            </Link>
+          ) : (
+            <ActionTooltip side="right" label="Expand sidebar">
+              <button
+                type="button"
+                onClick={() => setCollapsed(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
+                aria-label="Expand sidebar"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            </ActionTooltip>
+          )}
+
+          {showLabels && (
+            <>
+              <ActionTooltip side="right" label="Collapse sidebar">
+                <button
+                  type="button"
+                  onClick={() => setCollapsed(true)}
+                  className="hidden lg:flex w-6 h-6 rounded-md items-center justify-center text-muted-foreground/70 hover:text-foreground hover:bg-secondary/70 transition-colors"
+                  aria-label="Collapse sidebar"
+                >
+                  <PanelLeftClose className="w-3.5 h-3.5" />
+                </button>
+              </ActionTooltip>
+              <button
+                type="button"
+                className="lg:hidden p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                onClick={() => setIsMobileMenuOpen(false)}
+                aria-label="Close navigation menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
 
-        <nav className="flex-1 py-4 px-3 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const isActive = item.exact 
-              ? pathname === item.base 
-              : pathname.startsWith(item.base);
-
-            return (
-              <Link
-                key={item.label}
-                href={item.path}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all ${
-                  isActive
-                    ? "bg-primary text-primary-foreground shadow-sm font-medium"
-                    : "text-sidebar-foreground hover:bg-sidebar-accent/50"
-                }`}
-              >
-                <item.icon className="w-5 h-5 shrink-0" />
-                {(!collapsed || isMobileMenuOpen) && <span>{item.label}</span>}
-              </Link>
-            );
-          })}
-
-          {(!collapsed || isMobileMenuOpen) && (
-            <div className="px-3 mt-6 select-none animate-in fade-in duration-200">
-              <div className="border border-emerald-500/25 bg-emerald-500/10 p-3.5 rounded-xl space-y-3.5 shadow-[0_0_12px_rgba(16,185,129,0.08)] hover:border-emerald-500/40 hover:shadow-[0_0_18px_rgba(16,185,129,0.15)] transition-all duration-300">
-                <span className="text-[10px] font-bold text-emerald-500 dark:text-emerald-400 uppercase tracking-widest flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Newly Added
-                </span>
-                <div className="space-y-3 text-xs text-sidebar-foreground/85 font-medium">
-                  {/* CLI Agent */}
-                  <div className="flex items-center gap-1.5">
-                    <span>CLI Agent</span>
-                    <span className="text-[8px] bg-indigo-500/10 text-indigo-500 dark:text-indigo-400 border border-indigo-500/20 px-1.5 py-0.5 rounded uppercase font-bold font-mono">CLI</span>
-                  </div>
-
-                  {/* Agent on Site */}
-                  <div className="flex items-center gap-1.5">
-                    <span>Agent on Site</span>
-                    <span className="text-[8px] bg-purple-500/10 text-purple-500 dark:text-purple-400 border border-purple-500/20 px-1.5 py-0.5 rounded uppercase font-bold font-mono">Site</span>
-                  </div>
-
-                  {/* MCP Client */}
-                  <div className="flex items-center gap-1.5">
-                    <span>MCP Client</span>
-                    <span className="text-[8px] bg-amber-500/10 text-amber-500 dark:text-amber-400 border border-amber-500/20 px-1.5 py-0.5 rounded uppercase font-bold font-mono">MCP</span>
-                  </div>
-
-                  {/* Documentation Engine */}
-                  <div className="flex items-center gap-1.5">
-                    <span>Documentation</span>
-                    <span className="text-[8px] bg-teal-500/10 text-teal-500 dark:text-teal-400 border border-teal-500/20 px-1.5 py-0.5 rounded uppercase font-bold font-mono">Docs</span>
-                  </div>
-                </div>
+        {/* Compact Database Switcher */}
+        {showLabels ? (
+          <div className="px-2.5 pb-2.5 shrink-0">
+            <ActionTooltip
+              side="right"
+              label={`Active source (${dbSubtitle}). Switching updates every view globally.`}
+            >
+              <div className="relative">
+                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                <select
+                  value={lastConnId}
+                  onChange={(e) => handleSwitchDatabase(e.target.value)}
+                  className="w-full appearance-none h-8 pl-5.5 pr-6 rounded-lg border border-border/70 bg-background/70 hover:bg-background text-[12px] font-medium text-foreground truncate focus:outline-none focus:ring-1 focus:ring-ring transition-colors cursor-pointer"
+                  aria-label="Switch active database"
+                >
+                  <option value={DEMO_ID}>Demo eCommerce</option>
+                  {connections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronsUpDown className="pointer-events-none w-3 h-3 text-muted-foreground/70 absolute right-2 top-1/2 -translate-y-1/2" />
               </div>
+            </ActionTooltip>
+          </div>
+        ) : (
+          <div className="px-2 pb-2 flex justify-center shrink-0">
+            <ActionTooltip
+              side="right"
+              label={`${activeConnection?.name || "Demo eCommerce"} (${dbSubtitle})`}
+            >
+              <div className="relative w-8 h-8 rounded-lg border border-border/60 bg-background/60 flex items-center justify-center">
+                <Database className="w-3.5 h-3.5 text-muted-foreground" />
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-sidebar" />
+              </div>
+            </ActionTooltip>
+          </div>
+        )}
+
+        {/* Navigation */}
+        <nav className="flex-1 px-2 py-1 space-y-3.5 overflow-y-auto overflow-x-hidden">
+          {navGroups.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              {showLabels ? (
+                <p className="px-2.5 pb-0.5 text-[10px] font-medium text-muted-foreground/60 select-none">
+                  {group.label}
+                </p>
+              ) : (
+                <div className="mx-2 my-1.5 h-px bg-border/50" />
+              )}
+              {group.items.map((item) => {
+                const isActive = item.exact
+                  ? pathname === item.base
+                  : pathname.startsWith(item.base);
+
+                return (
+                  <ActionTooltip key={item.label} label={item.desc} side="right">
+                    <Link
+                      href={item.path}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg text-[12.5px] transition-colors",
+                        showLabels ? "px-2.5 py-1.5" : "justify-center w-9 h-8 mx-auto",
+                        isActive
+                          ? "bg-secondary text-foreground font-medium"
+                          : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+                      )}
+                    >
+                      <item.icon
+                        className={cn(
+                          "w-[15px] h-[15px] shrink-0",
+                          isActive ? "text-foreground" : "text-muted-foreground/80"
+                        )}
+                      />
+                      {showLabels && <span className="truncate">{item.label}</span>}
+                    </Link>
+                  </ActionTooltip>
+                );
+              })}
             </div>
-          )}
+          ))}
         </nav>
 
-        {/* Bottom Actions Section */}
-        <div className="p-3 border-t border-sidebar-border space-y-1">
-          <Link
-            href="/connect"
-            className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-primary hover:bg-primary/10 transition-all font-medium"
+        {/* Bottom Dock */}
+        <div className="px-2 py-2 border-t border-border/50 space-y-1.5 shrink-0">
+          <ActionTooltip
+            side="right"
+            label="Connect a local or cloud SQL database"
           >
-            <PlusCircle className="w-5 h-5 shrink-0" />
-            {(!collapsed || isMobileMenuOpen) && <span>Connect New DB</span>}
-          </Link>
-          
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-destructive hover:bg-destructive/10 transition-all font-medium"
-          >
-            <LogOut className="w-5 h-5 shrink-0" />
-            {(!collapsed || isMobileMenuOpen) && <span>Logout</span>}
-          </button>
-        </div>
+            <Link
+              href="/connect"
+              className={cn(
+                "flex items-center gap-2 rounded-lg text-[12px] font-medium text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors",
+                showLabels ? "px-2.5 h-8 w-full" : "justify-center w-9 h-8 mx-auto"
+              )}
+            >
+              <Plus className="w-[15px] h-[15px] shrink-0" />
+              {showLabels && <span>Connect DB</span>}
+            </Link>
+          </ActionTooltip>
 
-        <button
-          onClick={() => setCollapsed(!collapsed)}
-          className="hidden lg:flex items-center justify-center h-12 border-t border-sidebar-border text-sidebar-foreground/40 hover:text-sidebar-foreground transition-colors"
-        >
-          <ChevronLeft
-            className={`w-5 h-5 transition-transform duration-300 ${
-              collapsed ? "rotate-180" : ""
-            }`}
-          />
-        </button>
+          {showLabels ? (
+            <div className="flex items-center gap-2 px-2 py-1 rounded-lg">
+              <div className="w-6 h-6 rounded-md bg-secondary border border-border/70 flex items-center justify-center text-[10px] font-semibold text-foreground shrink-0">
+                {userInitials}
+              </div>
+              <span className="flex-1 min-w-0 text-[12px] font-medium text-foreground truncate">
+                {session?.user?.name || "Workspace"}
+              </span>
+              <ThemeToggle />
+              <ActionTooltip side="top" label="Sign out">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="p-1 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </ActionTooltip>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1 pt-0.5">
+              <ThemeToggle />
+              <ActionTooltip side="right" label="Sign out">
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-9 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </ActionTooltip>
+            </div>
+          )}
+        </div>
       </aside>
 
+      {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="flex lg:hidden items-center justify-between h-16 px-4 border-b border-sidebar-border bg-sidebar/50 backdrop-blur-md sticky top-0 z-30">
-          <div className="flex items-center gap-3">
-            <Database className="w-5 h-5 text-primary" />
-            <span className="font-bold text-sm">DataLens AI</span>
-          </div>
-          <div className="flex items-center gap-2">
+        <header className="flex lg:hidden items-center justify-between h-12 mx-2.5 mt-2.5 px-3 rounded-xl border border-border/70 bg-sidebar sticky top-2.5 z-30">
+          <Link href="/" className="flex items-center gap-2">
+            <span className="w-6 h-6 rounded-md bg-foreground text-background flex items-center justify-center">
+              <Database className="w-3.5 h-3.5" />
+            </span>
+            <span className="font-semibold text-sm tracking-tight">DataLens</span>
+          </Link>
+          <div className="flex items-center gap-1">
             <ThemeToggle />
             <button
               onClick={() => setIsMobileMenuOpen(true)}
-              className="p-2 rounded-lg bg-sidebar-accent"
+              className="p-1.5 rounded-lg hover:bg-secondary transition-colors"
+              aria-label="Open navigation menu"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
           </div>
         </header>
 
         <main className="flex-1 overflow-x-hidden">
-          <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-10">
+          <div className="mx-auto w-full max-w-[1680px] p-4 sm:p-6 lg:px-7 lg:py-6">
             {children}
           </div>
         </main>

@@ -1,10 +1,29 @@
-import { pgTable, text, timestamp, boolean, customType, unique, index, integer } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, customType, unique, index, integer, real, jsonb } from "drizzle-orm/pg-core";
 
-// Custom type for pgvector support
-// 768 dimensions matches 'gemini-embedding-001' and 'text-embedding-004'
-const vector = customType<{ data: number[] }>({
+// Custom types for pgvector support (serialize as pgvector literal "[v1,v2,...]")
+// 768 dimensions matches legacy gemini/text-embedding-004 rows in schema_knowledge
+const vector = customType<{ data: number[]; driverData: string }>({
   dataType() {
     return "vector(768)";
+  },
+  toDriver(value: number[]): string {
+    return `[${value.join(",")}]`;
+  },
+  fromDriver(value: string): number[] {
+    return value.slice(1, -1).split(",").filter(Boolean).map(Number);
+  },
+});
+
+// 1024 dimensions matches Mixedbread mxbai-embed-large-v1 in knowledge_embeddings
+const vector1024 = customType<{ data: number[]; driverData: string }>({
+  dataType() {
+    return "vector(1024)";
+  },
+  toDriver(value: number[]): string {
+    return `[${value.join(",")}]`;
+  },
+  fromDriver(value: string): number[] {
+    return value.slice(1, -1).split(",").filter(Boolean).map(Number);
   },
 });
 
@@ -60,8 +79,17 @@ export const connections = pgTable("connections", {
   userId: text("user_id").notNull().references(() => user.id),
   name: text("name").notNull(),
   provider: text("provider").notNull(),
+  environment: text("environment").notNull().default("cloud"),
   tableUri: text("table_uri").notNull(),
+  uriFingerprint: text("uri_fingerprint"),
   description: text("description"),
+  neo4jUri: text("neo4j_uri"),
+  neo4jUser: text("neo4j_user"),
+  neo4jPassword: text("neo4j_password"),
+  neo4jDatabase: text("neo4j_database"),
+  lastScannedAt: timestamp("last_scanned_at"),
+  lastSchemaHash: text("last_schema_hash"),
+  latestScanVersion: integer("latest_scan_version").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
@@ -83,14 +111,30 @@ export const schemaKnowledge = pgTable("schema_knowledge", {
   unique("unique_connection_entity").on(t.connectionId, t.entityName),
   index("idx_entity_name").on(t.entityName)
 ]);
-// Metadata Tables
+// Metadata Tables (Canonical Intelligence Layer)
 export const entities = pgTable("entities", {
   id: text("id").primaryKey(),
   connectionId: text("connection_id").notNull().references(() => connections.id, { onDelete: 'cascade' }),
+  schemaName: text("schema_name").notNull().default("public"),
   name: text("name").notNull(),
+  tableType: text("table_type").notNull().default("table"),
+  rowCount: integer("row_count"),
+  comment: text("comment"),
+  businessDescription: text("business_description"),
+  technicalPurpose: text("technical_purpose"),
+  domain: text("domain"),
+  entityCategory: text("entity_category"),
+  provenance: text("provenance").notNull().default("verified_db"),
+  confidence: real("confidence").notNull().default(1),
+  isApproved: boolean("is_approved").notNull().default(false),
+  schemaHash: text("schema_hash"),
+  scanVersion: integer("scan_version").notNull().default(1),
+  lastScannedAt: timestamp("last_scanned_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [
+  index("idx_entities_conn_schema_name").on(t.connectionId, t.schemaName, t.name),
+]);
 
 export const fields = pgTable("fields", {
   id: text("id").primaryKey(),
@@ -99,17 +143,158 @@ export const fields = pgTable("fields", {
   type: text("type").notNull(),
   isNullable: boolean("is_nullable").notNull().default(true),
   isPrimaryKey: boolean("is_primary_key").notNull().default(false),
+  isForeignKey: boolean("is_foreign_key").notNull().default(false),
+  isUnique: boolean("is_unique").notNull().default(false),
+  defaultValue: text("default_value"),
+  ordinalPosition: integer("ordinal_position").notNull().default(0),
+  comment: text("comment"),
+  businessDescription: text("business_description"),
+  technicalDescription: text("technical_description"),
+  semanticType: text("semantic_type"),
+  exampleUsage: text("example_usage"),
+  provenance: text("provenance").notNull().default("verified_db"),
+  confidence: real("confidence").notNull().default(1),
+  isApproved: boolean("is_approved").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [
+  index("idx_fields_entity_name").on(t.entityId, t.name),
+]);
 
 export const relationships = pgTable("relationships", {
   id: text("id").primaryKey(),
+  connectionId: text("connection_id").references(() => connections.id, { onDelete: 'cascade' }),
   sourceFieldId: text("source_field_id").notNull().references(() => fields.id, { onDelete: 'cascade' }),
   targetFieldId: text("target_field_id").notNull().references(() => fields.id, { onDelete: 'cascade' }),
+  constraintName: text("constraint_name"),
+  relationType: text("relation_type").notNull().default("one_to_many"),
+  onDelete: text("on_delete"),
+  onUpdate: text("on_update"),
+  provenance: text("provenance").notNull().default("verified_db"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [
+  index("idx_relationships_conn").on(t.connectionId),
+]);
+
+export const tableIndexes = pgTable("table_indexes", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  entityId: text("entity_id").notNull().references(() => entities.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  columns: jsonb("columns").$type<string[]>().notNull().default([]),
+  isUnique: boolean("is_unique").notNull().default(false),
+  isPrimary: boolean("is_primary").notNull().default(false),
+  method: text("method"),
+  definition: text("definition"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_table_indexes_entity").on(t.entityId),
+]);
+
+export const schemaScans = pgTable("schema_scans", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull().references(() => connections.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  contractVersion: text("contract_version").notNull().default("1.0.0"),
+  status: text("status").notNull().default("completed"),
+  snapshotHash: text("snapshot_hash").notNull(),
+  tableCount: integer("table_count").notNull().default(0),
+  columnCount: integer("column_count").notNull().default(0),
+  relationshipCount: integer("relationship_count").notNull().default(0),
+  diffSummary: jsonb("diff_summary"),
+  durationMs: integer("duration_ms").notNull().default(0),
+  errorMessage: text("error_message"),
+  scannedAt: timestamp("scanned_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_schema_scans_conn_version").on(t.connectionId, t.version),
+]);
+
+export const qualityFindings = pgTable("quality_findings", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull().references(() => connections.id, { onDelete: "cascade" }),
+  ruleCode: text("rule_code").notNull(),
+  severity: text("severity").notNull(),
+  schemaName: text("schema_name").notNull().default("public"),
+  tableName: text("table_name"),
+  columnName: text("column_name"),
+  title: text("title").notNull(),
+  evidence: jsonb("evidence"),
+  remediation: text("remediation").notNull(),
+  status: text("status").notNull().default("open"),
+  detectedAt: timestamp("detected_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_quality_findings_conn").on(t.connectionId),
+]);
+
+export const glossaryTerms = pgTable("glossary_terms", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull().references(() => connections.id, { onDelete: "cascade" }),
+  term: text("term").notNull(),
+  definition: text("definition").notNull(),
+  synonyms: jsonb("synonyms").$type<string[]>().notNull().default([]),
+  relatedTables: jsonb("related_tables").$type<string[]>().notNull().default([]),
+  mappedColumns: jsonb("mapped_columns").$type<string[]>().notNull().default([]),
+  formula: text("formula"),
+  owner: text("owner"),
+  status: text("status").notNull().default("approved"),
+  provenance: text("provenance").notNull().default("user_confirmed"),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_glossary_terms_conn").on(t.connectionId),
+]);
+
+export const auditLogs = pgTable("audit_logs", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  connectionId: text("connection_id"),
+  action: text("action").notNull(),
+  status: text("status").notNull().default("success"),
+  details: jsonb("details"),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_audit_logs_conn_created").on(t.connectionId, t.createdAt),
+]);
+
+// Unified pgvector Knowledge Index (replaces Qdrant)
+export const knowledgeEmbeddings = pgTable("knowledge_embeddings", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id")
+    .notNull()
+    .references(() => connections.id, { onDelete: "cascade" }),
+  docId: text("doc_id").notNull(),
+  level: text("level").notNull(),
+  schemaName: text("schema_name"),
+  tableName: text("table_name"),
+  columnName: text("column_name"),
+  provenance: text("provenance").notNull().default("verified_db"),
+  content: text("content").notNull(),
+  embedding: vector1024("embedding").notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  unique("unique_knowledge_conn_doc").on(t.connectionId, t.docId),
+  index("idx_knowledge_conn_level").on(t.connectionId, t.level),
+  index("idx_knowledge_conn_table").on(t.connectionId, t.tableName),
+]);
+
+// Saved AI Dashboard Blueprints (stores chart specs & SQL only — ZERO row data)
+export const aiDashboards = pgTable("ai_dashboards", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull(),
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  description: text("description"),
+  prompt: text("prompt"),
+  spec: jsonb("spec").notNull(),
+  isDefault: boolean("is_default").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_ai_dashboards_conn").on(t.connectionId),
+]);
 
 export const savedQueries = pgTable("saved_queries", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -135,4 +320,70 @@ export const schemaDocImages = pgTable("schema_doc_images", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [
   index("doc_images_conn_entity_idx").on(t.connectionId, t.entityName)
+]);
+
+// Reusable Business Metric Registry
+export const metrics = pgTable("metrics", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull(),
+  name: text("name").notNull(),
+  definition: text("definition").notNull(),
+  formulaSql: text("formula_sql").notNull(),
+  sourceTables: jsonb("source_tables").$type<string[]>().notNull().default([]),
+  sourceColumns: jsonb("source_columns").$type<string[]>().notNull().default([]),
+  dependsOnMetricIds: jsonb("depends_on_metric_ids").$type<string[]>().notNull().default([]),
+  unit: text("unit"),
+  format: text("format").notNull().default("number"),
+  owner: text("owner"),
+  status: text("status").notNull().default("draft"),
+  version: integer("version").notNull().default(1),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_metrics_conn").on(t.connectionId),
+]);
+
+// Persisted AI Evaluation Runs (actual executed assertions only)
+export const aiEvaluations = pgTable("ai_evaluations", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id"),
+  overallScore: integer("overall_score").notNull(),
+  totalCases: integer("total_cases").notNull(),
+  passedCases: integer("passed_cases").notNull(),
+  failedCases: integer("failed_cases").notNull(),
+  suites: jsonb("suites").notNull(),
+  results: jsonb("results").notNull(),
+  durationMs: integer("duration_ms").notNull().default(0),
+  runBy: text("run_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_ai_evals_created").on(t.createdAt),
+]);
+
+// Enterprise Workspace Role Assignments
+export const workspaceMembers = pgTable("workspace_members", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull(),
+  email: text("email").notNull(),
+  role: text("role").notNull().default("viewer"),
+  invitedBy: text("invited_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_workspace_members_conn").on(t.connectionId),
+]);
+
+// Collaborative Documentation Comments on Tables / Columns
+export const docComments = pgTable("doc_comments", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull(),
+  targetTable: text("target_table").notNull(),
+  targetColumn: text("target_column"),
+  authorEmail: text("author_email").notNull(),
+  body: text("body").notNull(),
+  resolved: boolean("resolved").notNull().default(false),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_doc_comments_conn").on(t.connectionId),
 ]);

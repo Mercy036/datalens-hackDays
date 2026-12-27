@@ -22,14 +22,13 @@ import dagre from "dagre";
 import { motion, AnimatePresence } from "framer-motion";
 
 import DashboardLayout from "../../../../components/dashboard/DashboardLayout";
-import { getUserConnections, getDatabaseRelations, getConnectionStringById, getSampleRowsAction } from "../../../../actions/db";
+import { getUserConnections, getConnectionRelationsAction, getSampleRowsAction } from "../../../../actions/db";
 import { getColumnLineage } from "../../../../actions/graphQueries";
 import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
 import { Button } from "../../../../components/ui/button";
 import { Loader2, Table2, Network, Columns3, Search, AlertTriangle } from "lucide-react";
 
-const HARDCODED_URI = process.env.NEXT_PUBLIC_FALLBACK_URI || "";
 const DEMO_CONN = "demo-mode";
 const DEMO_NEON = "demo-neon-db";
 
@@ -381,7 +380,7 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
 
         let strokeColor = "hsl(var(--muted-foreground) / 0.4)";
         let strokeDasharray = undefined;
-        let strokeWidth = isHighlighted ? 2.5 : 1.5;
+        const strokeWidth = isHighlighted ? 2.5 : 1.5;
 
         if (isPoly) {
           strokeColor = isHighlighted ? "rgb(168, 85, 247)" : "rgba(168, 85, 247, 0.4)";
@@ -465,15 +464,7 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
     setLineageInfo(null);
 
     try {
-      let uri = "";
-      if (connId === DEMO_CONN || connId === DEMO_NEON) {
-        uri = HARDCODED_URI;
-      } else if (session?.user?.id) {
-        uri = (await getConnectionStringById(connId, session.user.id)) || "";
-      }
-      if (!uri) throw new Error("No connection string found");
-
-      const res = await getDatabaseRelations(uri);
+      const res = await getConnectionRelationsAction(connId);
       if (res.success && res.data) {
         const data = res.data as any;
         const fkColumns = new Set<string>();

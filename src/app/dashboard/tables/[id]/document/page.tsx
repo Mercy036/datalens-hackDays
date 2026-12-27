@@ -2,10 +2,7 @@
 
 import { useEffect, useState, use, useRef } from "react";
 import { Loader2, ArrowLeft, Database, Search, LayoutTemplate, Activity, CheckCircle2, Shield, Link, AlertTriangle, BookOpen, Lock, Sparkles, Printer, TrendingUp, Network } from "lucide-react";
-// @ts-ignore
-import ReactMarkdown from "react-markdown";
-// @ts-ignore
-import remarkGfm from "remark-gfm";
+import { MarkdownDocRenderer } from "@/src/components/dashboard/MarkdownDocRenderer";
 import { getSchemaDocumentation } from "@/src/actions/db";
 import { getOrGenerateBusinessReport } from "@/src/actions/rag";
 import { Button } from "@/src/components/ui/button";
@@ -932,31 +929,7 @@ export default function DocumentPortalPage({ params }: { params: Promise<{ id: s
                                     <h2 className="font-bold text-base text-card-foreground tracking-tight">{doc.tableName}</h2>
                                 </div>
                                 <div className="p-6 sm:p-8">
-                                    <ReactMarkdown
-                                        remarkPlugins={[remarkGfm]}
-                                        components={{
-                                            h1: ({ node, ...props }) => <h1 className="text-2xl font-black tracking-tight mb-6 mt-2 text-foreground border-l-4 border-primary pl-4" {...props} />,
-                                            h2: ({ node, ...props }) => <h2 className="text-lg font-bold tracking-tight first:mt-0 mt-10 mb-4 pb-2 border-b border-border/60 text-foreground/90 uppercase" {...props} />,
-                                            h3: ({ node, ...props }) => <h3 className="text-sm font-bold tracking-tight mt-8 mb-3 text-primary uppercase font-mono tracking-wider" {...props} />,
-                                            p: ({ node, ...props }) => <p className="leading-relaxed text-sm text-muted-foreground/95 mb-5 max-w-none font-sans" {...props} />,
-                                            ul: ({ node, ...props }) => <ul className="my-4 ml-6 list-disc [&>li]:mt-2 text-sm text-muted-foreground/90" {...props} />,
-                                            li: ({ node, ...props }) => <li className="leading-relaxed hover:text-foreground transition-colors duration-150" {...props} />,
-                                            code: ({ node, ...props }) => <code className="relative rounded bg-muted/65 px-2 py-0.5 font-mono text-xs text-primary font-semibold border border-primary/10" {...props} />,
-                                            table: ({ node, ...props }) => (
-                                                <div className="my-6 w-full overflow-x-auto rounded-xl border border-border bg-card/15 shadow-sm">
-                                                    <table className="w-full text-xs sm:text-sm text-left border-collapse" {...props} />
-                                                </div>
-                                            ),
-                                            thead: ({ node, ...props }) => <thead className="bg-muted/30 text-muted-foreground text-[10px] font-bold tracking-wider uppercase border-b border-border" {...props} />,
-                                            th: ({ node, ...props }) => <th className="px-6 py-3.5 font-bold text-foreground/90" {...props} />,
-                                            tbody: ({ node, ...props }) => <tbody className="divide-y divide-border/25" {...props} />,
-                                            tr: ({ node, ...props }) => <tr className="hover:bg-muted/10 transition-colors duration-150" {...props} />,
-                                            td: ({ node, ...props }) => <td className="px-6 py-3.5 text-muted-foreground/90 align-middle border-t border-border/25" {...props} />,
-                                            strong: ({ node, ...props }) => <strong className="font-semibold text-foreground" {...props} />,
-                                        }}
-                                    >
-                                        {doc.content}
-                                    </ReactMarkdown>
+                                    <MarkdownDocRenderer content={doc.content} />
                                 </div>
                             </section>
                         ))}

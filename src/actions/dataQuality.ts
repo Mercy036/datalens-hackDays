@@ -1,6 +1,6 @@
 "use server";
 
-import { getSession } from "../lib/neo4j";
+import { getSessionForConnection } from "../lib/neo4j";
 import { runCustomQuery } from "./db";
 
 export interface QualityMetric {
@@ -20,7 +20,7 @@ export interface HealthScore {
  * Performs deterministic data quality checks for a specific table.
  */
 export async function getDataQualityMetrics(tableName: string, connectionId: string, userId: string) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const queries: { type: string, query: string }[] = [];
         const schemaCypher = `
@@ -167,7 +167,7 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
  * Structural Analysis using Graph Traversal
  */
 export async function getStructuralAnalysis(connectionId: string) {
-    const session = getSession();
+    const { session } = await getSessionForConnection(connectionId);
     try {
         const queries: { type: string, query: string }[] = [];
 

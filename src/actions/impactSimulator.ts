@@ -1,7 +1,5 @@
 "use server";
 
-import fs from "fs/promises";
-import path from "path";
 import { getDatabaseRelations, getConnectionStringById, analyzeImpactAction } from "./db";
 import { getColumnLineage } from "./graphQueries";
 
@@ -26,40 +24,6 @@ export type ImpactSimulationResult = {
 async function resolveUri(connectionId: string, userId?: string) {
   if (connectionId === "demo-neon-db" || !userId) return FALLBACK_URI;
   return (await getConnectionStringById(connectionId, userId)) || FALLBACK_URI;
-}
-
-async function scanApiEndpoints(searchTerms: string[]) {
-  const customDir = path.join(process.cwd(), "src/app/api/custom");
-  const results: ImpactSimulationResult["apiEndpoints"] = [];
-
-  try {
-    await fs.mkdir(customDir, { recursive: true });
-    const entries = await fs.readdir(customDir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const routeFile = path.join(customDir, entry.name, "route.ts");
-      try {
-        const code = await fs.readFile(routeFile, "utf-8");
-        const matchedTerms = searchTerms.filter(
-          (term) => term.length > 2 && code.toLowerCase().includes(term.toLowerCase())
-        );
-        if (matchedTerms.length > 0) {
-          results.push({
-            slug: entry.name,
-            url: `/api/custom/${entry.name}`,
-            matchedTerms,
-          });
-        }
-      } catch {
-        // skip unreadable routes
-      }
-    }
-  } catch {
-    // no custom endpoints dir
-  }
-
-  return results;
 }
 
 export async function getConnectionTablesAction(connectionId: string, userId?: string) {
@@ -197,8 +161,7 @@ export async function simulateSchemaChangeAction(
       });
     }
 
-    const searchTerms = [tableName, columnName, newName].filter(Boolean) as string[];
-    const apiEndpoints = await scanApiEndpoints(searchTerms);
+    const apiEndpoints: ImpactSimulationResult["apiEndpoints"] = [];
 
     const ddl =
       changeType === "drop_table"
@@ -240,7 +203,7 @@ export async function simulateSchemaChangeAction(
 
     const summary =
       changeType === "drop_table"
-        ? `Dropping table '${tableName}' affects ${affectedTables.size} table(s), ${foreignKeyImpacts.length} FK relationship(s), and ${apiEndpoints.length} API endpoint(s).`
+        ? `Dropping table '${tableName}' affects ${affectedTables.size} table(s) and ${foreignKeyImpacts.length} FK relationship(s).`
         : changeType === "drop_column"
           ? `Dropping '${tableName}.${columnName}' impacts ${foreignKeyImpacts.length} FK(s), ${lineage.upstream.length + lineage.downstream.length} related column(s).`
           : `Renaming '${tableName}.${columnName}' to '${newName}' requires updating ${foreignKeyImpacts.length} FK reference(s).`;

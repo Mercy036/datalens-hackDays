@@ -22,7 +22,7 @@ import dagre from "dagre";
 import { motion, AnimatePresence } from "framer-motion";
 
 import DashboardLayout from "../../../../components/dashboard/DashboardLayout";
-import { getUserConnections, getDatabaseRelations, getConnectionStringById, getSampleRowsAction } from "../../../../actions/db";
+import { getUserConnections, getConnectionRelationsAction, getSampleRowsAction } from "../../../../actions/db";
 import { simulateSchemaChangeAction, type ImpactSimulationResult } from "../../../../actions/impactSimulator";
 import { authClient } from "@/src/components/landing/auth";
 import { Card } from "../../../../components/ui/card";
@@ -51,7 +51,6 @@ import {
   HelpCircle,
 } from "lucide-react";
 
-const HARDCODED_URI = process.env.NEXT_PUBLIC_FALLBACK_URI || "";
 const DEMO_NEON = "demo-neon-db";
 
 const dagreGraph = new dagre.graphlib.Graph();
@@ -74,7 +73,6 @@ const getLayoutedElements = (nodes: Node[], edges: Edge[]) => {
   return { nodes: layoutedNodes, edges };
 };
 
-// 1. Custom Edge Component with traveling pulse animations
 function PlaygroundEdge({
   id,
   sourceX,
@@ -101,18 +99,18 @@ function PlaygroundEdge({
   const isWarning = data?.impactActive;
   const isNewLink = data?.isNew;
 
-  let strokeColor = isWarning 
-    ? "rgb(239, 68, 68)" 
+  const strokeColor = isWarning
+    ? "rgb(239, 68, 68)"
     : isNewLink
       ? "rgb(16, 185, 129)"
-      : isPoly 
-        ? "rgb(168, 85, 247)" 
-        : isOneToOne 
-          ? "rgb(56, 189, 248)" 
+      : isPoly
+        ? "rgb(168, 85, 247)"
+        : isOneToOne
+          ? "rgb(56, 189, 248)"
           : "hsl(var(--primary))";
 
-  let strokeDasharray = isPoly ? "5 5" : undefined;
-  let strokeWidth = isWarning ? 3 : 2;
+  const strokeDasharray = isPoly ? "5 5" : undefined;
+  const strokeWidth = isWarning ? 3 : 2;
 
   return (
     <>
@@ -152,8 +150,7 @@ function PlaygroundEdge({
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: "all",
             }}
-            className={`px-1.5 py-0.5 rounded text-[8px] font-mono bg-card border shadow-sm ${
-              isWarning
+            className={`px-1.5 py-0.5 rounded text-[8px] font-mono bg-card border shadow-sm ${isWarning
                 ? "border-red-500/30 text-red-500 font-bold"
                 : isNewLink
                   ? "border-emerald-500/30 text-emerald-500 font-bold"
@@ -162,7 +159,7 @@ function PlaygroundEdge({
                     : isOneToOne
                       ? "border-sky-500/30 text-sky-500"
                       : "border-primary/30 text-primary"
-            }`}
+              }`}
           >
             {data.label}
           </div>
@@ -181,13 +178,11 @@ const PlaygroundTableNode = ({ data }: any) => {
     <div className="relative">
       <Handle type="target" position={Position.Left} className="w-3 h-3 !bg-primary border-2 border-background" />
       <Card
-        className={`min-w-[220px] border-primary/20 shadow-2xl bg-card overflow-hidden transition-all duration-300 ${
-          isDeleting ? "shake-warning ring-2 ring-red-500 border-red-500/50" : "hover:ring-2 hover:ring-primary/45"
-        }`}
+        className={`min-w-[220px] border-primary/20 shadow-2xl bg-card overflow-hidden transition-all duration-300 ${isDeleting ? "shake-warning ring-2 ring-red-500 border-red-500/50" : "hover:ring-2 hover:ring-primary/45"
+          }`}
       >
-        <div className={`px-3 py-2 border-b flex items-center justify-between gap-2 transition-colors ${
-          isDeleting ? "bg-red-500/15 border-red-500/20 text-red-600 dark:text-red-400" : "bg-primary/10 border-primary/10"
-        }`}>
+        <div className={`px-3 py-2 border-b flex items-center justify-between gap-2 transition-colors ${isDeleting ? "bg-red-500/15 border-red-500/20 text-red-600 dark:text-red-400" : "bg-primary/10 border-primary/10"
+          }`}>
           <div className="flex items-center gap-1.5">
             <Table2 className="w-3.5 h-3.5" />
             <span className="text-[11px] font-bold uppercase tracking-widest">{data.label}</span>
@@ -253,7 +248,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
   const [loading, setLoading] = useState(false);
   const [dbTables, setDbTables] = useState<any[]>([]);
   const [dbRels, setDbRels] = useState<Relation[]>([]);
-  
+
   // React Flow state
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
@@ -276,10 +271,10 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
       clearTimeout(hoverTimeoutRef.current);
       hoverTimeoutRef.current = null;
     }
-    
+
     const tableName = node.id;
     setHoveredTable(tableName);
-    
+
     if (cachedSamples.current[tableName]) {
       setPreviewData({
         loading: false,
@@ -383,16 +378,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
   const loadPlaygroundGraph = useCallback(async (connId: string) => {
     setLoading(true);
     try {
-      let uri = "";
-      if (connId === DEMO_NEON) {
-        uri = HARDCODED_URI;
-      } else if (session?.user?.id) {
-        uri = (await getConnectionStringById(connId, session.user.id)) || "";
-      }
-
-      if (!uri) throw new Error("No connection string found");
-
-      const res = await getDatabaseRelations(uri);
+      const res = await getConnectionRelationsAction(connId);
       if (res.success && res.data) {
         const data = res.data as any;
         const fkColumns = new Set<string>();
@@ -481,11 +467,11 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
           target: rel.target_table,
           type: "playgroundEdge",
           animated: !isWarning,
-          markerEnd: { 
-            type: MarkerType.ArrowClosed, 
-            width: 16, 
-            height: 16, 
-            color: isWarning ? "rgb(239, 68, 68)" : isPoly ? "rgb(168, 85, 247)" : isOneToOne ? "rgb(56, 189, 248)" : "hsl(var(--primary))" 
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            width: 16,
+            height: 16,
+            color: isWarning ? "rgb(239, 68, 68)" : isPoly ? "rgb(168, 85, 247)" : isOneToOne ? "rgb(56, 189, 248)" : "hsl(var(--primary))"
           },
           data: {
             label: `${rel.source_column} → ${rel.target_column} [${typeLabel}]`,
@@ -547,10 +533,10 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
     const nextActive = new Set(activeTables);
     nextActive.delete(deletingTable);
     setActiveTables(nextActive);
-    
+
     // Build elements with updated list and no warning nodes
     buildPlaygroundElements(dbTables, dbRels, nextActive, null);
-    
+
     setDeletingTable(null);
     setSimulationResult(null);
   };
@@ -772,7 +758,7 @@ export default function PlaygroundDynamicPage({ params }: { params: Promise<{ co
                       Sample Data (First 2 Rows)
                     </span>
                   </div>
-                  
+
                   <div className="p-3 overflow-auto flex-1 text-xs">
                     {previewData.loading ? (
                       <div className="flex flex-col items-center justify-center py-6 gap-2">

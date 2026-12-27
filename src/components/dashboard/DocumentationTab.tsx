@@ -1,391 +1,609 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2, FileText, LayoutTemplate, Database, TrendingUp, Compass, Shield, Lock, Link, AlertTriangle, CheckCircle2, Activity, FileDown, BookOpen, Download, Sparkles, ExternalLink } from "lucide-react";
-// @ts-ignore
-import ReactMarkdown from "react-markdown";
-// @ts-ignore
-import remarkGfm from "remark-gfm";
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  BookOpen,
+  ChevronDown,
+  Copy,
+  Download,
+  ExternalLink,
+  FileDown,
+  FileText,
+  Loader2,
+  Lock,
+  Search,
+  Sparkles,
+  TrendingUp,
+} from "lucide-react";
+import NextLink from "next/link";
+import { toast } from "sonner";
 import { getSchemaDocumentation } from "@/src/actions/db";
 import { getOrGenerateBusinessReport } from "@/src/actions/rag";
 import { Button } from "@/src/components/ui/button";
-import NextLink from "next/link";
+import { Input } from "@/src/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/src/components/ui/dropdown-menu";
+import { StructuredDictionaryView } from "./StructuredDictionaryView";
+import { MarkdownDocRenderer } from "./MarkdownDocRenderer";
+import { ActionTooltip, InfoTip } from "@/src/components/ui/info-tip";
 
-export function DocumentationTab({ connectionId, userId }: { connectionId: string, userId: string }) {
-    const [docs, setDocs] = useState<{ tableName: string, content: string }[]>([]);
-    const [report, setReport] = useState<any>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+type DocSection = "dictionary" | "overview" | "quality" | "markdown";
 
-    useEffect(() => {
-        async function loadData() {
-            setLoading(true);
-            try {
-                const [docsRes, reportRes] = await Promise.all([
-                    getSchemaDocumentation(connectionId, userId),
-                    getOrGenerateBusinessReport(connectionId, userId)
-                ]);
-                if (docsRes.success && docsRes.data) {
-                    setDocs(docsRes.data as { tableName: string, content: string }[]);
-                } else {
-                    setError(docsRes.error || "Failed to load documentation.");
-                }
-                if (reportRes.success && reportRes.data) {
-                    setReport(reportRes.data);
-                }
-            } catch (err: any) {
-                setError(err.message || "An unexpected error occurred.");
-            } finally {
-                setLoading(false);
-            }
+export function DocumentationTab({
+  connectionId,
+  userId,
+}: {
+  connectionId: string;
+  userId: string;
+}) {
+  const [section, setSection] = useState<DocSection>("dictionary");
+  const [docs, setDocs] = useState<{ tableName: string; content: string }[]>([]);
+  const [report, setReport] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [qualityFilter, setQualityFilter] = useState<"all" | "critical" | "warning">("all");
+  const [selectedMdTable, setSelectedMdTable] = useState<string | null>(null);
+  const [mdSearch, setMdSearch] = useState("");
+
+  useEffect(() => {
+    async function loadData() {
+      setLoading(true);
+      setError(null);
+      try {
+        const [docsRes, reportRes] = await Promise.all([
+          getSchemaDocumentation(connectionId, userId),
+          getOrGenerateBusinessReport(connectionId, userId),
+        ]);
+        if (docsRes.success && docsRes.data) {
+          const tableDocs = (docsRes.data as { tableName: string; content: string }[]).filter(
+            (d) => d.tableName !== "__business_report__"
+          );
+          setDocs(tableDocs);
+          if (tableDocs.length > 0) setSelectedMdTable(tableDocs[0].tableName);
+        } else if (!reportRes.success) {
+          setError(docsRes.error || "Failed to load documentation.");
         }
-        loadData();
-    }, [connectionId, userId]);
-
-    const downloadDictJson = () => {
-        const blob = new Blob([JSON.stringify(docs.filter(d => d.tableName !== "__business_report__"), null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `data_dictionary_${connectionId.slice(0, 8)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-    };
-
-    const downloadDictMd = () => {
-        const mdContent = docs.filter(d => d.tableName !== "__business_report__").map(doc => `# ${doc.tableName}\n\n${doc.content}`).join("\n\n---\n\n");
-        const blob = new Blob([mdContent], { type: "text/markdown" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `data_dictionary_${connectionId.slice(0, 8)}.md`;
-        a.click();
-        URL.revokeObjectURL(url);
-    };
-
-    const downloadFullReportMd = () => {
-        if (!report) return;
-        let md = `# Business Report - ${report.domain}\n\n`;
-        md += `Run: ${connectionId.slice(0, 8)}\n\n`;
-        md += `## Executive Overview\n${report.overview}\n\n`;
-        md += `### Key Findings\n` + report.keyFindings.map((f: string) => `- ${f}`).join("\n") + "\n\n";
-        md += `### Recommendations\n` + report.recommendations.map((r: string) => `- ${r}`).join("\n") + "\n\n";
-        md += `## Data Governance\n${report.dataGovernance}\n\n`;
-        md += `## Overall Assessment\n${report.overallAssessment}\n\n`;
-        md += `## Database Statistics\n`;
-        md += `- Tables: ${report.tableCount}\n`;
-        md += `- Columns: ${report.columnCount}\n`;
-        md += `- Rows: ${report.totalRows?.toLocaleString() || 0}\n`;
-        md += `- Database Health: ${report.healthScore}%\n`;
-        md += `- PII Columns: ${report.piiCount}\n`;
-        md += `- Foreign Key Links: ${report.relationsCount}\n\n`;
-        md += `## Data Quality Issues\n`;
-        md += report.qualityIssues.map((q: any) => `### [${q.severity.toUpperCase()}] ${q.table}.${q.column}\n- **Issue:** ${q.issue}\n- **Suggestion:** ${q.suggestion}`).join("\n\n") + "\n\n";
-        md += `\n---\n\n# Data Dictionary (Tables Detail)\n\n`;
-        md += docs.filter(d => d.tableName !== "__business_report__").map(doc => `# ${doc.tableName}\n\n${doc.content}`).join("\n\n---\n\n");
-        const blob = new Blob([md], { type: "text/markdown" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `business_report_${connectionId.slice(0, 8)}.md`;
-        a.click();
-        URL.revokeObjectURL(url);
-    };
-
-    const downloadFullReportJson = () => {
-        if (!report) return;
-        const fullJson = {
-            report,
-            dictionary: docs.filter(d => d.tableName !== "__business_report__")
-        };
-        const blob = new Blob([JSON.stringify(fullJson, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `business_report_${connectionId.slice(0, 8)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-    };
-
-    if (loading) {
-        return (
-            <div className="flex flex-col items-center justify-center py-32 bg-card border border-dashed rounded-xl mt-6">
-                <Loader2 className="w-10 h-10 animate-spin text-primary/50 mb-4" />
-                <p className="text-sm font-medium animate-pulse uppercase tracking-widest text-muted-foreground">Retrieving AI Schematics...</p>
-            </div>
-        );
+        if (reportRes.success && reportRes.data) {
+          setReport(reportRes.data);
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "An unexpected error occurred.");
+      } finally {
+        setLoading(false);
+      }
     }
+    loadData();
+  }, [connectionId, userId]);
 
-    if (error) {
-        return (
-            <div className="flex flex-col items-center justify-center py-20 bg-destructive/5 border border-destructive/20 rounded-xl mt-6 text-destructive">
-                <FileText className="w-10 h-10 mb-4 opacity-50" />
-                <p className="font-semibold">{error}</p>
-                <p className="text-sm opacity-80 mt-2">Ensure the AI Sync has been run for this database.</p>
-            </div>
-        );
-    }
+  const criticalCount = useMemo(
+    () => (report?.qualityIssues ?? []).filter((q: any) => q.severity === "critical").length,
+    [report]
+  );
+  const warningCount = useMemo(
+    () => (report?.qualityIssues ?? []).filter((q: any) => q.severity === "warning").length,
+    [report]
+  );
+  const filteredIssues = useMemo(() => {
+    const list: any[] = report?.qualityIssues ?? [];
+    if (qualityFilter === "all") return list;
+    return list.filter((i) => i.severity === qualityFilter);
+  }, [report, qualityFilter]);
 
-    if (docs.length === 0) {
-        return (
-            <div className="flex flex-col items-center justify-center py-32 bg-card border border-dashed rounded-xl mt-6">
-                <LayoutTemplate className="w-12 h-12 text-muted-foreground mb-4 opacity-50" />
-                <h3 className="text-lg font-bold mb-1">No Documentation Found</h3>
-                <p className="text-sm text-muted-foreground text-center max-w-sm">
-                    It looks like the AI has not generated knowledge schemas for this database yet. Click <strong className="text-primary font-mono">SYNC AI</strong> above to generate docs.
-                </p>
-            </div>
-        );
-    }
+  const filteredMdDocs = useMemo(() => {
+    const q = mdSearch.trim().toLowerCase();
+    if (!q) return docs;
+    return docs.filter((d) => d.tableName.toLowerCase().includes(q));
+  }, [docs, mdSearch]);
+  const activeMdDoc = useMemo(
+    () => docs.find((d) => d.tableName === selectedMdTable) ?? filteredMdDocs[0] ?? null,
+    [docs, selectedMdTable, filteredMdDocs]
+  );
 
-    return (
-        <div className="flex flex-col gap-8 mt-6 pb-20 font-sans">
-            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between mb-2">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight text-foreground">Business Report</h1>
-                    <p className="text-sm text-muted-foreground mt-1">
-                        AI-enhanced data dictionary & quality assessment — Run <span className="font-mono text-primary bg-primary/5 px-1.5 py-0.5 rounded">{connectionId.slice(0, 8)}</span>
-                    </p>
-                </div>
-                <div className="flex flex-wrap gap-2.5 items-center">
-                    <NextLink href={`/dashboard/tables/${connectionId}/document`} target="_blank" passHref>
-                        <Button variant="default" size="sm" className="h-8 gap-1.5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground shadow-xs">
-                            <ExternalLink className="w-3.5 h-3.5" /> Full-Screen Docs
-                        </Button>
-                    </NextLink>
-                    <Button variant="outline" size="sm" onClick={downloadDictJson} className="h-8 gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground">
-                        <Download className="w-3.5 h-3.5" /> Dict JSON
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={downloadDictMd} className="h-8 gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground">
-                        <Download className="w-3.5 h-3.5" /> Dict MD
-                    </Button>
-                    <Button size="sm" onClick={downloadFullReportMd} className="h-8 gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm">
-                        <FileDown className="w-3.5 h-3.5" /> Full Report MD
-                    </Button>
-                    <Button size="sm" onClick={downloadFullReportJson} className="h-8 gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">
-                        <FileDown className="w-3.5 h-3.5" /> Full Report JSON
-                    </Button>
-                </div>
-            </div>
+  const downloadBlob = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
-            {report && (
-                <div className="border border-border bg-card/40 backdrop-blur-md rounded-2xl p-6 sm:p-8 shadow-md relative overflow-hidden transition-all duration-300 hover:border-border/80">
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-6">
-                        <div className="flex items-center gap-2">
-                            <BookOpen className="w-5 h-5 text-primary" />
-                            <h2 className="text-lg font-bold tracking-tight text-card-foreground">Executive Overview</h2>
-                        </div>
-                        <span className="text-[10px] bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-full font-semibold uppercase tracking-wider font-mono self-start sm:self-auto">
-                            {report.domain}
-                        </span>
-                    </div>
-
-                    <p className="text-sm sm:text-base leading-relaxed text-muted-foreground mb-8">
-                        {report.overview}
-                    </p>
-
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
-                        <div className="space-y-4">
-                            <div className="flex items-center gap-2 border-b border-border/40 pb-2">
-                                <TrendingUp className="w-4 h-4 text-emerald-500" />
-                                <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">Key Findings</h3>
-                            </div>
-                            <ul className="space-y-3 text-sm text-muted-foreground">
-                                {report.keyFindings?.map((finding: string, i: number) => (
-                                    <li key={i} className="flex gap-2 leading-relaxed">
-                                        <span className="text-primary font-bold">→</span>
-                                        <span>{finding}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-
-                        <div className="space-y-4">
-                            <div className="flex items-center gap-2 border-b border-border/40 pb-2">
-                                <Sparkles className="w-4 h-4 text-blue-400" />
-                                <h3 className="text-sm font-bold uppercase tracking-wider text-foreground">Recommendations</h3>
-                            </div>
-                            <ul className="space-y-3 text-sm text-muted-foreground">
-                                {report.recommendations?.map((rec: string, i: number) => (
-                                    <li key={i} className="flex gap-2 leading-relaxed">
-                                        <span className="text-emerald-500 font-bold">✓</span>
-                                        <span>{rec}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    </div>
-
-                    {report.dataGovernance && (
-                        <div className="mb-6 p-4 rounded-xl border border-amber-500/20 bg-amber-500/5 text-amber-500/90 text-sm leading-relaxed flex gap-3">
-                            <Lock className="w-5 h-5 shrink-0 mt-0.5" />
-                            <div>
-                                <span className="font-bold uppercase text-[10px] tracking-wider block mb-1">Data Governance</span>
-                                {report.dataGovernance}
-                            </div>
-                        </div>
-                    )}
-
-                    <div className="p-4 rounded-xl border border-primary/20 bg-primary/5 text-primary text-sm font-medium leading-relaxed">
-                        <span className="font-bold text-foreground">Overall Assessment:</span> {report.overallAssessment}
-                    </div>
-                </div>
-            )}
-
-            {report && (
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-blue-500/10 rounded-lg text-blue-500">
-                            <LayoutTemplate className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">{report.tableCount}</p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">Tables</p>
-                        </div>
-                    </div>
-
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-purple-500/10 rounded-lg text-purple-500">
-                            <Activity className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">{report.columnCount}</p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">Columns</p>
-                        </div>
-                    </div>
-
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-cyan-500/10 rounded-lg text-cyan-500">
-                            <Database className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">
-                                {report.totalRows?.toLocaleString() || 0}
-                            </p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">Rows</p>
-                        </div>
-                    </div>
-
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-emerald-500/10 rounded-lg text-emerald-500">
-                            <CheckCircle2 className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">{report.healthScore}%</p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">Health</p>
-                        </div>
-                    </div>
-
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-yellow-500/10 rounded-lg text-yellow-500">
-                            <Shield className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">{report.piiCount}</p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">PII Cols</p>
-                        </div>
-                    </div>
-
-                    <div className="bg-card border border-border rounded-xl p-4 flex items-center gap-3.5 shadow-sm hover:border-border/80 transition-all">
-                        <div className="p-2.5 bg-indigo-500/10 rounded-lg text-indigo-500">
-                            <Link className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <p className="text-[20px] font-black tracking-tight leading-none mb-1">{report.relationsCount}</p>
-                            <p className="text-[9px] font-bold text-muted-foreground uppercase tracking-widest">FK Links</p>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {report?.qualityIssues && report.qualityIssues.length > 0 && (
-                <div className="border border-border bg-card/20 rounded-2xl p-6 shadow-sm">
-                    <div className="flex items-center justify-between border-b border-border/40 pb-4 mb-4">
-                        <div className="flex items-center gap-2">
-                            <AlertTriangle className="w-5 h-5 text-amber-500" />
-                            <h2 className="text-base font-bold tracking-tight text-foreground">Data Quality Issues</h2>
-                        </div>
-                        <div className="flex gap-2">
-                            {report.qualityIssues.filter((q: any) => q.severity === "critical").length > 0 && (
-                                <span className="text-[10px] font-bold bg-destructive/10 text-destructive border border-destructive/20 px-2 py-0.5 rounded-full">
-                                    {report.qualityIssues.filter((q: any) => q.severity === "critical").length} Critical
-                                </span>
-                            )}
-                            {report.qualityIssues.filter((q: any) => q.severity === "warning").length > 0 && (
-                                <span className="text-[10px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/20 px-2 py-0.5 rounded-full">
-                                    {report.qualityIssues.filter((q: any) => q.severity === "warning").length} Warnings
-                                </span>
-                            )}
-                        </div>
-                    </div>
-
-                    <div className="space-y-4 max-h-[300px] overflow-y-auto pr-2">
-                        {report.qualityIssues.map((issue: any, i: number) => (
-                            <div key={i} className="flex flex-col sm:flex-row sm:items-start gap-3 p-3 rounded-xl bg-card border border-border/45 hover:border-border transition-colors">
-                                <span className={`text-[9px] font-bold tracking-wider px-2 py-0.5 rounded uppercase self-start sm:mt-0.5 ${
-                                    issue.severity === "critical" 
-                                        ? "bg-destructive/10 text-destructive border border-destructive/20" 
-                                        : "bg-amber-500/10 text-amber-500 border border-amber-500/20"
-                                }`}>
-                                    {issue.severity}
-                                </span>
-                                <div className="space-y-1">
-                                    <p className="text-sm font-bold text-foreground leading-none">
-                                        <span className="font-mono text-primary text-xs bg-primary/5 px-1 rounded mr-1.5">{issue.table}</span>
-                                        — Column <span className="font-mono font-medium">{issue.column}</span> {issue.issue.replace(/^(column|Column)\s+'?\w+'?\s+has\s+/, "has ")}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground leading-relaxed">
-                                        {issue.suggestion}
-                                    </p>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
-
-            <div className="border-t border-border/40 pt-8 mt-4">
-                <div className="flex items-center gap-2.5 mb-6">
-                    <Database className="w-5 h-5 text-primary" />
-                    <h2 className="text-xl font-bold tracking-tight text-foreground">Data Dictionary Details</h2>
-                </div>
-
-                {docs.filter(doc => doc.tableName !== "__business_report__").map((doc, idx) => (
-                    <div key={idx} className="bg-card border border-border rounded-xl shadow-sm overflow-hidden mb-8 last:mb-0">
-                        <div className="flex items-center gap-3 px-6 py-4 bg-muted/20 border-b border-border">
-                            <Database className="w-5 h-5 text-primary" />
-                            <h2 className="font-semibold text-lg text-card-foreground tracking-tight">{doc.tableName}</h2>
-                        </div>
-                        <div className="p-6 sm:p-8">
-                            <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                components={{
-                                    h1: ({ node, ...props }) => <h1 className="text-2xl font-black tracking-tight mb-6 mt-2 text-foreground border-l-4 border-primary pl-4" {...props} />,
-                                    h2: ({ node, ...props }) => <h2 className="text-lg font-bold tracking-tight first:mt-0 mt-10 mb-4 pb-2 border-b border-border/60 text-foreground/90 uppercase" {...props} />,
-                                    h3: ({ node, ...props }) => <h3 className="text-sm font-bold tracking-tight mt-8 mb-3 text-primary uppercase font-mono tracking-wider" {...props} />,
-                                    p: ({ node, ...props }) => <p className="leading-relaxed text-sm text-muted-foreground/95 mb-5 max-w-none font-sans" {...props} />,
-                                    ul: ({ node, ...props }) => <ul className="my-4 ml-6 list-disc [&>li]:mt-2 text-sm text-muted-foreground/90" {...props} />,
-                                    li: ({ node, ...props }) => <li className="leading-relaxed hover:text-foreground transition-colors duration-150" {...props} />,
-                                    code: ({ node, ...props }) => <code className="relative rounded bg-muted/65 px-2 py-0.5 font-mono text-xs text-primary font-semibold border border-primary/10" {...props} />,
-                                    table: ({ node, ...props }) => (
-                                        <div className="my-6 w-full overflow-x-auto rounded-xl border border-border bg-card/15 shadow-sm">
-                                            <table className="w-full text-xs sm:text-sm text-left border-collapse" {...props} />
-                                        </div>
-                                    ),
-                                    thead: ({ node, ...props }) => <thead className="bg-muted/30 text-muted-foreground text-[10px] font-bold tracking-wider uppercase border-b border-border" {...props} />,
-                                    th: ({ node, ...props }) => <th className="px-6 py-3.5 font-bold text-foreground/90" {...props} />,
-                                    tbody: ({ node, ...props }) => <tbody className="divide-y divide-border/25" {...props} />,
-                                    tr: ({ node, ...props }) => <tr className="hover:bg-muted/10 transition-colors duration-150" {...props} />,
-                                    td: ({ node, ...props }) => <td className="px-6 py-3.5 text-muted-foreground/90 align-middle border-t border-border/25" {...props} />,
-                                    strong: ({ node, ...props }) => <strong className="font-semibold text-foreground" {...props} />,
-                                }}
-                            >
-                                {doc.content}
-                            </ReactMarkdown>
-                        </div>
-                    </div>
-                ))}
-            </div>
-        </div>
+  const exportDictMd = () =>
+    downloadBlob(
+      docs.map((doc) => doc.content).join("\n\n---\n\n"),
+      `data_dictionary_${connectionId.slice(0, 8)}.md`,
+      "text/markdown"
     );
+
+  const exportDictJson = () =>
+    downloadBlob(
+      JSON.stringify(docs, null, 2),
+      `data_dictionary_${connectionId.slice(0, 8)}.json`,
+      "application/json"
+    );
+
+  const exportReportMd = () => {
+    if (!report) return;
+    let md = `# Executive Report — ${report.domain}\n\n${report.overview}\n\n`;
+    md += `## Key Findings\n` + (report.keyFindings ?? []).map((f: string) => `- ${f}`).join("\n") + "\n\n";
+    md += `## Recommendations\n` + (report.recommendations ?? []).map((r: string) => `- ${r}`).join("\n") + "\n\n";
+    md += `## Data Governance\n${report.dataGovernance}\n\n---\n\n`;
+    md += docs.map((doc) => doc.content).join("\n\n---\n\n");
+    downloadBlob(md, `business_report_${connectionId.slice(0, 8)}.md`, "text/markdown");
+  };
+
+  const exportReportJson = () => {
+    if (!report) return;
+    downloadBlob(
+      JSON.stringify({ report, dictionary: docs }, null, 2),
+      `business_report_${connectionId.slice(0, 8)}.json`,
+      "application/json"
+    );
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-28 rounded-2xl border border-border/50 bg-card/40 text-sm text-muted-foreground gap-2.5">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        Loading documentation…
+      </div>
+    );
+  }
+
+  if (error && docs.length === 0 && !report) {
+    return (
+      <div className="rounded-2xl border border-destructive/20 bg-destructive/5 py-16 px-6 text-center text-destructive space-y-2">
+        <FileText className="w-8 h-8 mx-auto opacity-60" />
+        <p className="text-sm font-semibold">{error}</p>
+        <p className="text-xs opacity-80">Run SYNC ALL above to generate documentation for this database.</p>
+      </div>
+    );
+  }
+
+  const healthScore = Math.max(0, Math.min(100, Number(report?.healthScore ?? 0)));
+  const ringR = 26;
+  const ringC = 2 * Math.PI * ringR;
+  const ringOffset = ringC - (healthScore / 100) * ringC;
+
+  const segments: Array<{ id: DocSection; label: string; desc: string; count?: number }> = [
+    { id: "dictionary", label: "Dictionary", desc: "Interactive 3-pane table and column dictionary with editing & provenance" },
+    { id: "overview", label: "Overview", desc: "Executive summary, key findings, recommendations, and health ring" },
+    { id: "quality", label: "Quality", desc: "Deterministic structural quality checks grounded in metadata", count: report?.qualityIssues?.length || undefined },
+    { id: "markdown", label: "Markdown", desc: "Clean single-table Markdown reference reader", count: docs.length || undefined },
+  ];
+
+  return (
+    <div className="space-y-5 pb-16">
+      {/* ── Sleek Apple-Style Unified Toolbar ── */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        {/* Segmented Control */}
+        <div
+          role="tablist"
+          className="inline-flex items-center p-1 rounded-xl bg-muted/60 border border-border/50 self-start"
+        >
+          {segments.map((seg) => {
+            const active = section === seg.id;
+            return (
+              <ActionTooltip key={seg.id} label={seg.desc} side="bottom">
+                <button
+                  role="tab"
+                  type="button"
+                  aria-selected={active}
+                  onClick={() => setSection(seg.id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                    active
+                      ? "bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/50"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {seg.label}
+                  {seg.count != null && (
+                    <span
+                      className={`text-[10px] tabular-nums px-1.5 rounded-full ${
+                        active ? "bg-muted text-foreground" : "text-muted-foreground/70"
+                      }`}
+                    >
+                      {seg.count}
+                    </span>
+                  )}
+                </button>
+              </ActionTooltip>
+            );
+          })}
+        </div>
+
+        {/* Minimal Actions */}
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          <ActionTooltip
+            side="bottom"
+            label="Open the widescreen printable documentation portal with entity relationship graph"
+          >
+            <NextLink
+              href={`/dashboard/tables/${encodeURIComponent(connectionId)}/document`}
+              target="_blank"
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 text-xs font-medium text-muted-foreground hover:text-foreground gap-1.5 rounded-lg"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Reference Portal
+              </Button>
+            </NextLink>
+          </ActionTooltip>
+
+          <DropdownMenu>
+            <ActionTooltip side="bottom" label="Download dictionary or full report as Markdown or JSON">
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs font-medium rounded-lg border-border/70 gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export
+                  <ChevronDown className="w-3 h-3 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+            </ActionTooltip>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={exportDictMd} className="text-xs gap-2 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> Dictionary (.md)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={exportDictJson} className="text-xs gap-2 cursor-pointer">
+                <Download className="w-3.5 h-3.5" /> Dictionary (.json)
+              </DropdownMenuItem>
+              {report && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={exportReportMd} className="text-xs gap-2 cursor-pointer">
+                    <FileDown className="w-3.5 h-3.5" /> Full Report (.md)
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={exportReportJson} className="text-xs gap-2 cursor-pointer">
+                    <FileDown className="w-3.5 h-3.5" /> Full Report (.json)
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {/* ── Whisper-Quiet Typographic KPI Strip ── */}
+      {report && (
+        <div className="grid grid-cols-3 lg:grid-cols-6 gap-y-4 lg:gap-y-0 lg:divide-x divide-border/50 px-2 py-1">
+          {[
+            { label: "Tables", value: report.tableCount, tip: "Total tables and views discovered in the latest metadata scan" },
+            { label: "Columns", value: report.columnCount, tip: "Total fields cataloged across all scanned tables and views" },
+            { label: "Est. Rows", value: report.totalRows?.toLocaleString() || "0", tip: "Estimated from database catalog statistics — zero rows are read" },
+            {
+              label: "Health Score",
+              value: `${report.healthScore}%`,
+              sub: report.grade ? `Grade ${report.grade}` : undefined,
+              tip: "Computed deterministically from missing PKs, unindexed FKs, duplicate indexes, and PII flags",
+              accent:
+                healthScore >= 85
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : healthScore >= 70
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-destructive",
+            },
+            { label: "Sensitive Cols", value: report.piiCount, tip: "Columns flagged by name pattern (email, phone, password, token, ssn, etc.) for governance review" },
+            { label: "FK Links", value: report.relationsCount, tip: "Verified foreign key relationships linking tables in this schema" },
+          ].map((stat) => (
+            <div key={stat.label} className="lg:px-6 first:lg:pl-2 last:lg:pr-2">
+              <p className="text-[11px] font-medium text-muted-foreground mb-1 inline-flex items-center gap-1">
+                {stat.label}
+                <InfoTip label={stat.tip} />
+              </p>
+              <div className="flex items-baseline gap-2">
+                <span
+                  className={`text-xl font-semibold tracking-tight tabular-nums ${
+                    stat.accent ?? "text-foreground"
+                  }`}
+                >
+                  {stat.value}
+                </span>
+                {stat.sub && (
+                  <span className="text-[11px] font-medium text-muted-foreground">{stat.sub}</span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ── 1. Interactive 3-Column Dictionary ── */}
+      {section === "dictionary" && (
+        <StructuredDictionaryView connectionId={connectionId} />
+      )}
+
+      {/* ── 2. Editorial Executive Overview ── */}
+      {section === "overview" && (
+        report ? (
+          <div className="rounded-2xl border border-border/60 bg-card/70 p-6 sm:p-10 space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-8 border-b border-border/50">
+              <div className="space-y-3 max-w-2xl">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <BookOpen className="w-3.5 h-3.5 text-primary" />
+                  <span className="font-medium">Executive Report</span>
+                  <span className="text-border">•</span>
+                  <span className="font-mono text-primary">{report.domain}</span>
+                </div>
+                <p className="text-lg sm:text-[21px] font-medium leading-[1.45] tracking-tight text-foreground">
+                  {report.overview}
+                </p>
+              </div>
+
+              {/* Minimal Health Ring */}
+              <div className="flex items-center gap-4 shrink-0">
+                <div className="relative w-16 h-16">
+                  <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={ringR}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="4"
+                      className="text-muted/60"
+                    />
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={ringR}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                      strokeDasharray={ringC}
+                      strokeDashoffset={ringOffset}
+                      className={
+                        healthScore >= 85
+                          ? "text-emerald-500"
+                          : healthScore >= 70
+                            ? "text-amber-500"
+                            : "text-destructive"
+                      }
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="text-sm font-bold tabular-nums leading-none">
+                      {Math.round(healthScore)}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-foreground">
+                    Grade {report.grade ?? "—"}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">Structural Health</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
+              <div className="space-y-4">
+                <h3 className="text-xs font-semibold text-foreground flex items-center gap-2">
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-500" /> Key Findings
+                </h3>
+                <ul className="space-y-3">
+                  {(report.keyFindings ?? []).map((finding: string, i: number) => (
+                    <li
+                      key={i}
+                      className="text-sm leading-relaxed text-muted-foreground pl-4 border-l-2 border-border/70"
+                    >
+                      {finding}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="space-y-4">
+                <h3 className="text-xs font-semibold text-foreground flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-primary" /> Recommendations
+                </h3>
+                <ul className="space-y-3">
+                  {(report.recommendations ?? []).map((rec: string, i: number) => (
+                    <li
+                      key={i}
+                      className="text-sm leading-relaxed text-muted-foreground pl-4 border-l-2 border-primary/40"
+                    >
+                      {rec}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {report.dataGovernance && (
+              <div className="flex gap-3 p-4 rounded-xl bg-amber-500/5 border border-amber-500/15 text-sm leading-relaxed">
+                <Lock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <div>
+                  <span className="text-xs font-semibold text-amber-600 dark:text-amber-400 block mb-0.5">
+                    Governance &amp; Privacy
+                  </span>
+                  <p className="text-muted-foreground text-[13px]">{report.dataGovernance}</p>
+                </div>
+              </div>
+            )}
+
+            <p className="text-xs text-muted-foreground pt-2 border-t border-border/50">
+              <strong className="text-foreground font-medium mr-1.5">Assessment:</strong>
+              {report.overallAssessment}
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-dashed bg-card/40 p-16 text-center text-sm text-muted-foreground">
+            No executive report yet. Run SYNC ALL to generate one.
+          </div>
+        )
+      )}
+
+      {/* ── 3. Hairline Quality Audit Table ── */}
+      {section === "quality" && (
+        <div className="rounded-2xl border border-border/60 bg-card/70 overflow-hidden">
+          <div className="px-6 py-4 border-b border-border/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500" />
+              <h3 className="text-sm font-semibold">Deterministic Findings</h3>
+              <span className="text-xs text-muted-foreground hidden sm:inline">
+                · Zero LLM guesses
+              </span>
+            </div>
+
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-muted/60 border border-border/50">
+              {[
+                { id: "all" as const, label: `All (${report?.qualityIssues?.length ?? 0})` },
+                { id: "critical" as const, label: `Critical (${criticalCount})` },
+                { id: "warning" as const, label: `Warning (${warningCount})` },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setQualityFilter(f.id)}
+                  className={`px-3 py-1 rounded-md text-[11px] font-medium transition-all ${
+                    qualityFilter === f.id
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredIssues.length === 0 ? (
+            <div className="p-16 text-center text-sm text-muted-foreground">
+              No findings match this filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-border/60 text-[11px] font-medium text-muted-foreground">
+                    <th className="px-6 py-3 font-medium">Severity</th>
+                    <th className="px-4 py-3 font-medium">Object</th>
+                    <th className="px-4 py-3 font-medium">Finding</th>
+                    <th className="px-6 py-3 font-medium">Recommended Fix</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/40 text-[13px]">
+                  {filteredIssues.map((issue: any, i: number) => (
+                    <tr key={i} className="hover:bg-muted/20 align-top transition-colors">
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-medium capitalize ${
+                            issue.severity === "critical"
+                              ? "text-destructive"
+                              : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              issue.severity === "critical" ? "bg-destructive" : "bg-amber-500"
+                            }`}
+                          />
+                          {issue.severity}
+                        </span>
+                      </td>
+                      <td className="px-4 py-4 font-mono text-xs whitespace-nowrap">
+                        <span className="font-medium text-foreground">{issue.table}</span>
+                        {issue.column && issue.column !== "—" && (
+                          <span className="text-muted-foreground">.{issue.column}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-4 text-foreground/85 leading-relaxed min-w-[220px]">
+                        {issue.issue}
+                      </td>
+                      <td className="px-6 py-4 text-muted-foreground leading-relaxed min-w-[240px]">
+                        {issue.suggestion}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── 4. Clean Editorial Markdown Reader ── */}
+      {section === "markdown" && (
+        docs.length === 0 ? (
+          <div className="rounded-2xl border border-dashed bg-card/40 p-16 text-center text-sm text-muted-foreground">
+            No Markdown docs generated yet.
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-border/60 bg-card/70 overflow-hidden grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] min-h-[600px]">
+            <aside className="border-b lg:border-b-0 lg:border-r border-border/60 bg-muted/20 flex flex-col">
+              <div className="p-3.5 border-b border-border/50">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted-foreground/70 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Input
+                    value={mdSearch}
+                    onChange={(e) => setMdSearch(e.target.value)}
+                    placeholder="Find document…"
+                    className="pl-8 h-8 text-xs rounded-lg bg-background/80 border-border/60"
+                  />
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto max-h-[280px] lg:max-h-[620px] p-2 space-y-0.5">
+                {filteredMdDocs.map((d) => {
+                  const active = activeMdDoc?.tableName === d.tableName;
+                  return (
+                    <button
+                      key={d.tableName}
+                      type="button"
+                      onClick={() => setSelectedMdTable(d.tableName)}
+                      className={`w-full text-left px-3 py-1.5 rounded-lg text-[12.5px] font-mono truncate transition-all ${
+                        active
+                          ? "bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border/70 font-medium"
+                          : "text-muted-foreground hover:text-foreground hover:bg-background/50"
+                      }`}
+                    >
+                      {d.tableName}
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+
+            <section className="p-6 lg:p-10 min-w-0 bg-background/40">
+              {activeMdDoc ? (
+                <div className="max-w-4xl">
+                  <div className="flex justify-end mb-2">
+                    <ActionTooltip label="Copy the raw Markdown source for this table document">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1.5 rounded-lg"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(activeMdDoc.content);
+                          toast.success("Copied Markdown");
+                        }}
+                      >
+                        <Copy className="w-3 h-3" /> Copy Markdown
+                      </Button>
+                    </ActionTooltip>
+                  </div>
+                  <MarkdownDocRenderer content={activeMdDoc.content} />
+                </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">Select a table from the sidebar.</p>
+              )}
+            </section>
+          </div>
+        )
+      )}
+    </div>
+  );
 }

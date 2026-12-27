@@ -2,14 +2,12 @@
 
 import { useEffect, useState, use } from "react";
 import DashboardLayout from "../../../../../components/dashboard/DashboardLayout";
-import { getSingleTableDetails, getTableRows, getConnectionStringById } from "../../../../../actions/db";
+import { getConnectionTableDetailsAction, getConnectionTableRowsAction } from "../../../../../actions/db";
 import { ArrowLeft, Loader2, Table2, Database, ChevronDown, AlertCircle } from "lucide-react";
 import Link from "next/link";
 import { Badge } from "../../../../../components/ui/badge";
 import { Button } from "../../../../../components/ui/button";
 import { authClient } from "@/src/components/landing/auth";
-
-const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI!;
 
 export default function TableDetailPage({ params }: { params: Promise<{ id: string; tableName: string }> }) {
   const { id, tableName } = use(params);
@@ -22,28 +20,20 @@ export default function TableDetailPage({ params }: { params: Promise<{ id: stri
   const [loadingRows, setLoadingRows] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const getEffectiveUri = async () => {
-    if (!session?.user?.id) return FALLBACK_URI;
-    const uri = await getConnectionStringById(id, session.user.id);
-    return uri || FALLBACK_URI;
-  };
-
   useEffect(() => {
     async function initLoad() {
       if (authLoading) return;
       if (!tableName) return;
 
       try {
-        const uri = await getEffectiveUri();
-
-        // Load Schema Definition
-        const colResult = await getSingleTableDetails(uri, tableName);
+        // Load Schema Definition (server-side credentials)
+        const colResult = await getConnectionTableDetailsAction(id, tableName);
         if (colResult.success && colResult.data) {
           setColumns(colResult.data);
         }
 
         // Load Initial Data Preview
-        const rowResult = await getTableRows(uri, tableName, 1);
+        const rowResult = await getConnectionTableRowsAction(id, tableName, 1);
         if (rowResult.success && rowResult.data) {
           setRows(rowResult.data);
           setPage(2);
@@ -62,8 +52,7 @@ export default function TableDetailPage({ params }: { params: Promise<{ id: stri
   const fetchNextPage = async () => {
     setLoadingRows(true);
     try {
-      const uri = await getEffectiveUri();
-      const result = await getTableRows(uri, tableName, page);
+      const result = await getConnectionTableRowsAction(id, tableName, page);
       
       if (result.success && result.data) {
         setRows(prev => [...prev, ...result.data]);
