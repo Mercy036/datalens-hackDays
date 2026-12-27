@@ -386,8 +386,12 @@ export default function ConnectPage() {
       if (!hasWarnings) {
         router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
       }
-    } catch {
-      setError("A critical error occurred while connecting the database.");
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "A critical error occurred while connecting the database."
+      );
       setIsConnecting(false);
     }
   };
