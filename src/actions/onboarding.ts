@@ -12,6 +12,7 @@ import {
 import { classifyConnectionEnvironment, type ConnectionEnvironment } from "@/src/lib/security/network";
 import { getCurrentSessionUserId } from "@/src/lib/security/connections";
 import { detectDialect, scanDatabase } from "@/src/lib/intelligence/scanner";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { parseSqlDdlToSnapshot } from "@/src/lib/intelligence/ddl-parser";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
@@ -152,6 +153,21 @@ export async function connectAndInitializeDatabase(
   input: ConnectDatabaseInput
 ): Promise<ConnectDatabaseResult> {
   const steps: OnboardingStepStatus[] = [];
+  try {
+    return await connectAndInitializeDatabaseInner(input, steps);
+  } catch (err: unknown) {
+    const message = redactSecretsFromText(
+      err instanceof Error ? err.message : String(err)
+    );
+    steps.push({ step: "vault", status: "error", detail: message });
+    return { success: false, error: message, steps };
+  }
+}
+
+async function connectAndInitializeDatabaseInner(
+  input: ConnectDatabaseInput,
+  steps: OnboardingStepStatus[]
+): Promise<ConnectDatabaseResult> {
   const userId = await getCurrentSessionUserId();
   if (!userId) {
     return { success: false, error: "Please sign in to connect a database.", steps };
@@ -474,6 +490,26 @@ export async function connectFromSqlSchemaAction(input: {
   autoEnrichAi?: boolean;
 }): Promise<ConnectDatabaseResult> {
   const steps: OnboardingStepStatus[] = [];
+  try {
+    return await connectFromSqlSchemaActionInner(input, steps);
+  } catch (err: unknown) {
+    const message = redactSecretsFromText(
+      err instanceof Error ? err.message : String(err)
+    );
+    steps.push({ step: "vault", status: "error", detail: message });
+    return { success: false, error: message, steps };
+  }
+}
+
+async function connectFromSqlSchemaActionInner(
+  input: {
+    name: string;
+    ddl: string;
+    dialect?: "postgres" | "mysql" | "snowflake";
+    autoEnrichAi?: boolean;
+  },
+  steps: OnboardingStepStatus[]
+): Promise<ConnectDatabaseResult> {
   const userId = await getCurrentSessionUserId();
   if (!userId) {
     return { success: false, error: "Please sign in to upload a schema.", steps };
