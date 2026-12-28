@@ -28,6 +28,7 @@ import {
 import { toast } from "sonner";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
 import { authClient } from "@/src/components/landing/auth";
+import { getUserConnections } from "@/src/actions/db";
 import {
   deleteConnectionWithConfirmAction,
   getConnectionSettingsAction,
@@ -73,6 +74,7 @@ export default function ConnectionSettingsPage({
   const { connectionId } = use(params);
   const decodedId = decodeURIComponent(connectionId);
   const router = useRouter();
+  const { data: session } = authClient.useSession();
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
 
@@ -105,25 +107,62 @@ export default function ConnectionSettingsPage({
     Promise.all([
       getConnectionSettingsAction(decodedId),
       getUserProfileSettingsAction(),
-    ]).then(([connRes, userRes]) => {
+    ]).then(async ([connRes, userRes]) => {
       if (!active) return;
       if (userRes.success && userRes.data) {
         setProfile(userRes.data);
         setProfileName(userRes.data.name);
+      } else if (session?.user) {
+        setProfile({
+          id: session.user.id,
+          name: session.user.name || "",
+          email: session.user.email || "",
+          emailVerified: Boolean(session.user.emailVerified),
+          image: session.user.image ?? null,
+          createdAt: null,
+        });
+        setProfileName(session.user.name || "");
       }
+
       if (connRes.success && connRes.data) {
         setData(connRes.data);
         setName(connRes.data.name);
         setDescription(connRes.data.description ?? "");
-      } else {
-        setError(connRes.error || "Could not load connection settings.");
+        setLoading(false);
+        return;
       }
-      setLoading(false);
+
+      // Auto-recover if URL/localStorage pointed to a stale or deleted connection ID
+      const effectiveUserId = userRes.data?.id || session?.user?.id;
+      if (effectiveUserId) {
+        try {
+          const listRes = await getUserConnections(effectiveUserId);
+          if (active && listRes.success && listRes.data && listRes.data.length > 0) {
+            const firstId = listRes.data[0].id;
+            if (firstId !== decodedId) {
+              try {
+                localStorage.setItem("last_connection_id", firstId);
+              } catch {
+                // ignore
+              }
+              router.replace(`/dashboard/settings/${encodeURIComponent(firstId)}`);
+              return;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (active) {
+        setError(connRes.error || "Could not load connection settings.");
+        setLoading(false);
+      }
     });
     return () => {
       active = false;
     };
-  }, [decodedId]);
+  }, [decodedId, router, session?.user]);
 
   const isProfileDirty =
     profile !== null && profileName.trim().length > 0 && profileName.trim() !== profile.name;
@@ -376,11 +415,19 @@ export default function ConnectionSettingsPage({
             <span>Loading connection settings…</span>
           </div>
         ) : error || !data ? (
-          <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-6 text-sm text-destructive space-y-2">
-            <p className="font-medium">{error || "Connection unavailable."}</p>
-            <Button variant="outline" size="sm" onClick={() => router.push("/dashboard")}>
-              Return to Dashboard
-            </Button>
+          <div className="rounded-xl border border-border/70 bg-card/70 p-6 text-sm space-y-3">
+            <p className="font-medium text-foreground">{error || "No active connection selected."}</p>
+            <p className="text-xs text-muted-foreground">
+              The selected connection may have been removed or belongs to another workspace. Switch sources from the sidebar or connect a new data source.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => router.push("/connect")}>
+                Connect a Data Source
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => router.push("/dashboard")}>
+                Return to Dashboard
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="space-y-5">

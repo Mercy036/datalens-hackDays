@@ -134,19 +134,14 @@ export async function getConnectionSettingsAction(
   connectionId: string
 ): Promise<{ success: boolean; data?: ConnectionSettingsDTO; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
-    }
-
-    if (resolved.isDemo) {
+    if (connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode") {
       return {
         success: true,
         data: {
           id: DEMO_CONNECTION_ID,
-          name: resolved.name,
-          provider: resolved.provider,
-          environment: resolved.environment,
+          name: "Demo eCommerce Database",
+          provider: "postgres",
+          environment: "cloud",
           description: "Read-only built-in sample database for exploring DataLens AI.",
           redactedUri: "sample://demo-ecommerce (managed)",
           hasCustomNeo4j: false,
@@ -162,6 +157,16 @@ export async function getConnectionSettingsAction(
           counts: { tables: 0, dashboards: 0, metrics: 0, savedQueries: 0 },
         },
       };
+    }
+
+    const userId = await getCurrentSessionUserId();
+    if (!userId) {
+      return { success: false, error: "Please sign in to view connection settings." };
+    }
+
+    const resolved = await resolveAuthorizedConnection(connectionId, userId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
     }
 
     const [row] = await db
