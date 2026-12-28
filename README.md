@@ -3,68 +3,191 @@
 ![DataLens AI](public/landingpage.png)
 
 **Zero-Row Privacy Database Intelligence Platform.**  
-Connect any local or cloud SQL database (`PostgreSQL`, `MySQL`, `Snowflake`) and turn its structural metadata into an auto-built **AI Dashboard**, **Data Dictionary**, **ER & Lineage Graph**, **Hybrid RAG Chat Agent**, **Text-to-SQL Studio**, and **Data Quality Audit** — without exposing raw row-level data to any AI provider.
+Connect any local or cloud SQL database (`PostgreSQL`, `MySQL`, `Snowflake`), review and enrich AI understanding before anything builds, configure your dashboard intent, design SQL visually on an interactive FK diagram, chat via Hybrid RAG with inline read-only SQL, and inspect lineage, quality, performance, and evaluations — **without ever sending raw database rows to an AI provider**.
 
-```text
-Database → Schema Scan (Metadata Only) → Canonical Data Dictionary
-        → Knowledge Graph + pgvector Index → AI Dashboard & Chat → Safe Text-to-SQL
+---
+
+## Visual Platform Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources["1. Hybrid Sources (/connect)"]
+        A1["Cloud SQL\n(Neon, RDS, Supabase, Snowflake)"]
+        A2["Local SQL\n(Outbound HTTPS Bridge)"]
+        A3["Schema-Only\n(.sql DDL Upload)"]
+        A4["Spreadsheets\n(Excel / CSV Import)"]
+    end
+
+    subgraph Onboarding["2. Human-in-the-Loop Onboarding"]
+        B1["Stage 1: AI Understanding\n& Enrichment Review"]
+        B2["Stage 2: Dashboard Intent\n& Analytics Config"]
+    end
+
+    subgraph Core["3. Shared Intelligence Layer"]
+        C1["Canonical Metadata\n& Data Dictionary"]
+        C2["Semantic Domains,\nGlossary & Metric Registry"]
+        C3["Neo4j Lineage Graph\n+ Schema Snapshots"]
+        C4["pgvector Hybrid RAG\n(Vector + BM25 + RRF)"]
+        C5["Local L1 LRU +\nBrowser Cache"]
+    end
+
+    subgraph Experience["4. Unified Workspace"]
+        D1["AI Dashboard Architect\n(12 Tools + Per-Chart Q&A)"]
+        D2["Unified SQL Studio\n(Visual FK Canvas + SQL + AI + Charts)"]
+        D3["Streaming RAG Chat\n(Inline Read-Only SQL)"]
+        D4["Quality, EXPLAIN,\nChanges & Impact"]
+        D5["Evals, Team RBAC,\nSettings & MCP (16 Tools)"]
+    end
+
+    Sources --> B1 --> B2
+    B1 --> Core
+    B2 --> D1
+    Core --> Experience
 ```
+
+---
+
+## Two-Stage Onboarding Flow
+
+DataLens never blindly guesses what your business means or dumps a generic dashboard immediately after connecting.
+
+```mermaid
+flowchart TD
+    Connect["Connect DB\n(Credentials / URI / Local Bridge / .sql)"] --> Scan["Metadata-Only Scan\n(Schemas, Tables, Columns, PK/FK, Indexes)"]
+    Scan --> Stage1["Stage 1: AI Understanding Panel\n(/connect/review/[id])"]
+    Stage1 --> Edit["User Reviews, Edits Descriptions,\nAnswers Ambiguities & Adds Business Context"]
+    Edit --> Approve["User Approves Understanding\n(Builds Dictionary, Glossary, Metrics, Graph, RAG)"]
+    Approve --> Stage2["Stage 2: Dashboard Intent Config\n(/connect/dashboard-intent/[id])"]
+    Stage2 --> Intent["Objectives · Audience · Chart Types\nCalculations · Dimensions · Time Range"]
+    Intent --> Build["Tailored AI Dashboard Generation\n(Stage 1 + Stage 2 Combined)"]
+    Build --> Workspace["Ready Workspace (/dashboard)"]
+```
+
+---
+
+## Zero-Row Privacy Boundary
+
+Raw database rows are **never** sent to Gemini, Groq, Mixedbread, or `pgvector`. This invariant is enforced server-side by `assertNoRowLevelData()`.
+
+```mermaid
+sequenceDiagram
+    actor User as User Browser
+    participant App as DataLens Server Actions
+    participant DB as Connected SQL Database
+    participant AI as Gemini / Groq / Mixedbread
+
+    User->>App: Ask question / Build dashboard / Visual SQL
+    App->>AI: Structural metadata ONLY (zero rows)
+    AI-->>App: Descriptions, diagram plan, or read-only SQL blueprint
+    App->>App: AST & snapshot validation + read-only + LIMIT + timeout
+    App->>DB: Execute parameterized read-only query (pooled)
+    DB-->>App: Rows (memory only — never stored or sent to AI)
+    App-->>User: Live rows + local aggregate stats (cached in L1 LRU)
+```
+
+| Surface | What the AI Sees | Where Raw Rows Go |
+|---------|------------------|-------------------|
+| **Stage 1 & Data Dictionary** | Schemas, tables, views, columns, types, PK/FK, indexes, comments, estimated counts | Never fetched |
+| **AI Dashboard & Visual SQL** | Metadata + approved glossary/rules (outputs validated SQL / diagram JSON) | Executed server-side → sent straight to browser |
+| **Chat Inline SQL & Ask this Chart** | Chart SQL + table metadata + local TypeScript stats (`min`/`max`/`avg`/`sum`/`trend %`/`count`) | Stay in server memory / browser only |
+
+---
+
+## Per-User & Per-Connection Caching Architecture
+
+Fast repeat loads with **zero external Redis setup** — strictly isolated by `(userId, connectionId)` and automatically invalidated on changes using an O(1) version epoch.
+
+```mermaid
+flowchart LR
+    UI["Browser UI"] --> BC["Browser localStorage Cache\n(Connections list · 120s TTL)"]
+    UI --> SA["Server Action"]
+    SA --> L1["Server Local LRU Cache\n(500 entries · O(1) epoch invalidation)"]
+    L1 -->|Cache Hit| UI
+    L1 -->|Cache Miss| DB["Pooled Read-Only SQL DB"]
+    DB --> L1 --> UI
+```
+
+- **Dashboard widgets** (`executeDashboardWidgetsBatchAction`): cached per `(userId, connectionId, widgetId + SQL + filters)` for `180s` — only cache misses query the DB.
+- **Dashboard list**: cached for `120s`, auto-invalidated on create/rebuild/delete.
+- **SQL Studio context**: snapshot + Stage 1 summary cached for `300s` (saved queries remain live).
+- **Connection Settings updates/deletes**: invalidate that connection's cache immediately in O(1).
 
 ---
 
 ## Core Capabilities
 
-### 1. Hybrid Local & Cloud Multi-Database SaaS (`/connect`)
-- Connect **local databases** (`localhost`, `127.0.0.1`, Docker, LAN — SSL auto-disabled) and **cloud databases** (Neon, Supabase, RDS, Snowflake — SSL auto-enabled).
-- Two input modes: **Host & Credentials** (host, port, database, username, password with show/hide toggle & automatic URI encoding) or **Paste Connection URI**.
-- **Duplicate detection popup**: if a database is already scanned in your account (matched via HMAC-SHA256 `uriFingerprint`), choose:
-  - **Continue** — jump straight to the existing workspace.
-  - **Refresh** — sync schema changes, graph, quality audit, and `pgvector` index while keeping existing AI docs.
-  - **Rescan** — full rescan including AI Data Dictionary regeneration (preserves user-approved edits).
-- **Optional BYO Neo4j**: supply your own Neo4j URI/credentials per connection, or let DataLens automatically provision an isolated database/namespace.
-- **Global Active DB switcher** in the compact floating sidebar keeps every workspace view synchronized.
+### 1. Hybrid Local, Cloud & Schema-Only Connections (`/connect`)
+- **Cloud SQL** (`Neon`, `Supabase`, `RDS`, `Snowflake`) with auto SSL detection.
+- **Local SQL** (`localhost`, `127.0.0.1`, Docker, LAN) via **Host & Credentials** or **One-Command Outbound HTTPS Local Bridge** (zero port forwarding; passwords stay local).
+- **Zero-Tunnel `.sql` Upload** (`ddl-parser.ts`) & **Excel / CSV Importer**.
+- **Duplicate detection popup** (`uriFingerprint` HMAC-SHA256): **Continue**, **Refresh**, or **Rescan**.
+- **Optional BYO Neo4j** per connection (or auto-isolated graph namespace).
 
-### 2. Zero-Row Privacy AI Dashboard (`/dashboard`)
-- First-page **AI Dashboard Architect** powered by **12 dedicated tools** (`get_data_dictionary`, `validate_widget_sql`, `add_dashboard_filter`, plus 9 chart tools: `kpi`, `bar`, `line`, `area`, `pie`, `scatter`, `radar`, `composed`, `table`).
-- **Unrestricted insight generation**: automatically builds sectioned insights across **Key Metrics**, **Trends & Time Series**, **Distributions & Breakdowns**, **Relationships & Correlations** (cross-table FK `INNER JOIN` rankings, scatter plots, radar profiles), and **Record Snapshots** (PII columns excluded).
-- **Prompt box** to generate & save custom dashboards on demand with starter chips, **global parameterized filters** (`$1`/`$2` for Postgres, `?` for MySQL/Snowflake), and a **Rebuild All** button.
-- **Per-chart "Ask this Chart" Q&A**: sends only the chart's SQL blueprint, source table metadata, and TypeScript-computed aggregate stats (`min`, `max`, `sum`, `avg`, `trendDirection`, `trendPct`, `pointCount`) — never raw rows.
-- **Batched pooled execution**: `executeDashboardWidgetsBatchAction()` authenticates once and executes all chart queries concurrently over a single pooled DB connection (read-only transaction, `statement_timeout`, row limit) straight from your database to your browser.
+### 2. Unified SQL Studio (`/dashboard/visual-studio/[connectionId]`)
+Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borderless IDE workspace (with a click-to-open main sidebar drawer):
+- **Database Explorer (Left)**: schema-grouped, searchable tables/columns, PK/FK badges, row counts, drag-and-drop & double-click add.
+- **Blueprint Query Canvas (Center-Top)**: crisp graph-paper grid, **`*(All Columns)`** checkboxes, unclipped `12px` draggable circle handles, position-aware smooth-step join lines, diamond FK vs manual join indicators, native zoom/minimap controls, and **Auto-Load**.
+- **AI Diagram Builder**: describe a query in plain English → strict JSON schema contract builds tables, verified FK joins, `WHERE` filters, `GROUP BY`, `ORDER BY`, and `LIMIT` directly onto the canvas (zero raw rows).
+- **Document Outline (Right)**: live searchable query tree (`Selection`, `Joins` as `src → tgt`, `From`, `Where`).
+- **Bottom Tabbed Dock**: **`Selection` | `Joins` (with live FK re-verification & `+ Add Join` dropdowns) | `Where` (nested AND/OR groups) | `Group By` | `Having` | `Order By` | `SQL` (syntax-highlighted + honest SQL-Only Mode fallback) | `Results` (paginated + CSV export) | `Chart` (Bar / Line / Area via Recharts)**.
+- **Undo/Redo** + **Save / Reopen Queries**. Legacy `/dashboard/studio` routes cleanly redirect here.
 
-### 3. Automated Data Dictionary & Documentation Portal
-- Clean 3-column reading experience for table-level and column-level metadata, distinguishing verified DB facts, AI-inferred descriptions, and user-confirmed edits.
-- Preserves manually approved descriptions across schema rescans.
-- Fullscreen Reference Manual portal (`/dashboard/tables/[id]/document`) plus Markdown, JSON, and dark-themed PDF exports.
+### 3. Two-Stage Guided Onboarding
+- **Stage 1 — AI Understanding & Enrichment** (`/connect/review/[connectionId]`): editable overview, domains, table/column meanings, relationships, metrics, business rules, ambiguities, and extra business context.
+- **Stage 2 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 6-section consultation (Objectives + AI Goal Interpreter, Audience & depth, Visualization types & count, Metrics & calculations, Dimensions & time range, Final layout/filters) with sticky **Live Blueprint Summary**.
 
-### 4. Streaming Zero-Row Privacy Chat Agent (`/dashboard/chat/[connectionId]`)
-- Powered by Vercel AI SDK v6 + **Gemini 2.5 Flash** with **Hybrid RAG** backed by **PostgreSQL `pgvector`** (`knowledge_embeddings` with 1024-dim HNSW cosine index + BM25 + Reciprocal Rank Fusion + relationship expansion).
-- Automatic **intent classification** (`intent-core.ts`) across 11 intents steers the agent toward the minimum necessary tools, and **glossary term/synonym matching** injects approved business definitions & SQL formulas per turn.
-- Answers schema architecture, FK join path, quality finding, and validated SQL questions using metadata-only tools — refuses requests for raw row values by design.
+### 4. AI Dashboard Architect (`/dashboard`)
+- **12-tool agent** (`get_data_dictionary`, `validate_widget_sql`, `add_dashboard_filter`, plus 9 chart tools: `kpi`, `bar`, `line`, `area`, `pie`, `scatter`, `radar`, `composed`, `table`).
+- Consumes **both** Stage 1 approved understanding and Stage 2 intent config.
+- Global parameterized filters (`$1` / `?`), **Rebuild All**, and **per-chart "Ask this Chart" Q&A** (aggregate stats only).
 
-### 5. Semantic Intelligence Center & Business Glossary
-- **Semantic Intelligence Center** (`/dashboard/intelligence/[connectionId]`): deterministic, evidence-backed table entity categories (`transaction`, `master`, `lookup`, `junction`, `event`, `audit`, `configuration`, `identity`, `financial`), automatic business domain grouping, column semantic & sensitivity classification (`pii` / `sensitive`), **Documentation Review Queue** (persisted **Approve / Edit / Reject**), and coverage gap tracking.
-- **Business Glossary & Metric Center** (`/dashboard/glossary/[connectionId]`): full CRUD for business terms, synonyms, mapped tables/columns, approved SQL metric formulas, owners, and draft/approved status — automatically propagated into `pgvector` and resolved during chat queries without silently conflating distinct terms.
+### 5. Hybrid RAG Chat Agent (`/dashboard/chat/[connectionId]`)
+- Streaming Vercel AI SDK v6 + **Gemini 2.5 Flash** over **PostgreSQL `pgvector`** (`1024`-dim HNSW + BM25 + Reciprocal Rank Fusion + 1-hop FK expansion).
+- 11-intent routing + glossary synonym injection.
+- **Custom Markdown & table rendering** (no raw LaTeX leaks) + **inline read-only SQL execution** directly inside chat responses (`DB → browser`, zero rows returned to the LLM).
 
-### 6. Schema Change Center, MCP Integrations & Governance
-- **Schema Change Center** (`/dashboard/changes/[connectionId]`): immutable versioned `schema_scans` timeline with color-coded structural diffs (added, modified, removed/potentially breaking) and direct links to affected tables.
-- **MCP & Integrations Center** (`/dashboard/integrations/[connectionId]`): honest live provider configuration status (zero secret values exposed), copyable `.cursor/mcp.json` configuration, MCP tool catalog, and external provider privacy policy.
-- **Text-to-SQL Studio** (`/dashboard/studio/[connectionId]`): natural language → validated read-only SQL → safe execution → interactive charts.
-- **Data Quality Audit** (`/dashboard/quality/[connectionId]`): deterministic structural checks (missing PKs, unindexed FKs, duplicate indexes, naming inconsistencies, potential PII) with Health Score & Grade.
-- **Lineage & ER Explorer** (`/dashboard/lineage/[connectionId]`): interactive relationship graph and Neo4j-backed dependency views.
-- **Playground** (`/dashboard/playground/[connectionId]`) & **Impact Simulator** (`/dashboard/impact/[connectionId]`): simulate schema changes and preview downstream blast radius before modifying tables.
-- **Query Runner** (`/dashboard/query`): direct read-only SQL execution with dialect-safe identifier quoting and row caps.
+### 6. Intelligence, Engineering & Governance Suite
+- **Semantic Intelligence Center** (`/dashboard/intelligence/[connectionId]`): entity categories, domain grouping, review queue, coverage metrics.
+- **Business Glossary** (`/dashboard/glossary/[connectionId]`) & **Metric Registry** (`/dashboard/metrics/[connectionId]`): synonyms, formulas, circular-dependency & blast-radius checks.
+- **SQL Performance Center** (`/dashboard/performance/[connectionId]`): native PostgreSQL & MySQL `EXPLAIN` JSON plan analyzer + index trade-offs.
+- **Lineage Explorer** (`/dashboard/lineage/[connectionId]`), **Schema Change Center** (`/dashboard/changes/[connectionId]`), **Playground**, **Impact Simulator**, and **Quality Audit**.
+- **AI Evaluations** (`/dashboard/evaluations/[connectionId]`): deterministic Text-to-SQL & RAG evaluation suites.
+- **Team & Permissions** (`/dashboard/team/[connectionId]`): workspace RBAC roles, comments & audit trail.
+- **MCP & Integrations** (`/dashboard/integrations/[connectionId]`): live provider health + 16 read-only MCP tools for Cursor, VS Code & Antigravity.
+- **Connection Settings** (`/dashboard/settings/[connectionId]`): rename, edit notes, Stage 1/2 quick links, redacted endpoint details, and **Danger Zone** deletion requiring typed **`delete my connection`** confirmation (cascades FK + cleans non-FK tables; never touches the source SQL DB).
 
 ---
 
-## How Zero-Row Privacy Works
+## Routes
 
-Raw database rows are **never** sent to Gemini, Groq, Mixedbread, or `pgvector`. This invariant is enforced server-side by `assertNoRowLevelData()`:
-
-| Surface | What the AI Sees | Where Raw Rows Go |
-|---------|------------------|-------------------|
-| **Data Dictionary & Chat** | Schemas, tables, views, columns, types, PK/FK, indexes, comments, estimated row counts, quality findings, approved docs | Never fetched |
-| **AI Dashboard Builder** | Data Dictionary metadata only (writes validated SQL blueprints) | Executed server-side → sent straight to your browser |
-| **Ask this Chart (Q&A)** | Chart SQL + source table metadata + local aggregate stats (`min`/`max`/`avg`/`sum`/`trend %`/`count`) | Stay in server memory / browser only |
+| Route | Purpose |
+|-------|---------|
+| `/` | Landing page (updated for full DataLens AI platform) |
+| `/connect` | Hybrid cloud, local, Local Bridge, `.sql` upload & Excel/CSV onboarding |
+| `/connect/review/[connectionId]` | Stage 1: AI Understanding & Enrichment review |
+| `/connect/dashboard-intent/[connectionId]` | Stage 2: Dashboard Intent & Analytics configuration |
+| `/dashboard` | AI Dashboard Architect (default workspace) |
+| `/dashboard/visual-studio/[connectionId]` | Unified **SQL Studio** (Visual + SQL + AI + Results + Chart) |
+| `/dashboard/studio/[connectionId]` | Redirects to `/dashboard/visual-studio/[connectionId]` |
+| `/dashboard/chat/[connectionId]` | Streaming Zero-Row Privacy Chat Agent (with inline SQL) |
+| `/dashboard/intelligence/[connectionId]` | Semantic Intelligence Center |
+| `/dashboard/tables/[id]` | Schema explorer & 3-column AI Data Dictionary |
+| `/dashboard/tables/[id]/document` | Fullscreen Reference Manual portal |
+| `/dashboard/glossary/[connectionId]` | Business Glossary |
+| `/dashboard/metrics/[connectionId]` | Metric Registry & dependency scan |
+| `/dashboard/performance/[connectionId]` | SQL EXPLAIN & Performance Center |
+| `/dashboard/lineage/[connectionId]` | Interactive ER & lineage graph |
+| `/dashboard/quality/[connectionId]` | Deterministic quality audit & health score |
+| `/dashboard/changes/[connectionId]` | Schema Change Center (snapshots & diffs) |
+| `/dashboard/playground/[connectionId]` | Schema simulation sandbox |
+| `/dashboard/impact/[connectionId]` | Downstream impact simulator |
+| `/dashboard/evaluations/[connectionId]` | AI Evaluation runs & history |
+| `/dashboard/team/[connectionId]` | Workspace roles, comments & audit trail |
+| `/dashboard/integrations/[connectionId]` | MCP & Integrations Center |
+| `/dashboard/settings/[connectionId]` | Connection Settings & typed delete confirmation |
+| `/api/chat-agent` | Streaming AI Chat Agent endpoint |
+| `/api/bridge/{session,script,sync}` | Outbound HTTPS Local Bridge endpoints |
+| `/api/auth/[...all]` | Better Auth handler |
 
 ---
 
@@ -74,51 +197,32 @@ Raw database rows are **never** sent to Gemini, Groq, Mixedbread, or `pgvector`.
 |-------|------------|
 | Framework | Next.js `16.5.3` (App Router + Turbopack), React `19.3.1`, TypeScript `5` |
 | Styling | Tailwind CSS `v4`, Radix UI / shadcn/ui, Framer Motion, Albert Sans |
-| Charts & Graphs | Recharts `2.15`, `@xyflow/react`, D3, Dagre, Neo4j Driver |
-| Data & ORM | Drizzle ORM, Neon Serverless PostgreSQL + **`pgvector`**, MySQL (`mysql2`), Snowflake SDK |
-| AI & RAG | Vercel AI SDK `v6`, Gemini `2.5 Flash` (`@ai-sdk/google`), Mixedbread embeddings (`1024`-dim), Groq SDK |
+| Visual Studio, Charts & Graphs | `@xyflow/react` `12.12`, `react-resizable-panels` `4.28`, Recharts `2.15`, D3, Dagre, Neo4j Driver |
+| Caching | Local bounded Server LRU (`500` entries, O(1) epoch invalidation) + Browser `localStorage` TTL |
+| Data & ORM | Drizzle ORM, Neon Serverless PostgreSQL + `pgvector`, MySQL (`mysql2`), Snowflake SDK |
+| AI & RAG | Vercel AI SDK `v6`, Gemini `2.5 Flash`, Mixedbread embeddings (`1024`-dim), Groq SDK |
 | Auth & Security | Better Auth `1.7.32`, AES-256-GCM credential vault, HMAC-SHA256 URI fingerprinting |
-| Exports | `react-markdown`, `remark-gfm`, Puppeteer / Chromium |
 | Testing | Node.js test runner via `tsx --test` |
-
----
-
-## Routes
-
-| Route | Purpose |
-|-------|---------|
-| `/` | Landing page |
-| `/connect` | Hybrid local/cloud DB onboarding + already-scanned popup |
-| `/dashboard` | AI Dashboard (default) & Workspace overview |
-| `/dashboard/intelligence/[connectionId]` | Semantic Intelligence Center (domains, entities, review queue, coverage) |
-| `/dashboard/glossary/[connectionId]` | Business Glossary & SQL Metric Center |
-| `/dashboard/tables/[id]` | Schema explorer & 3-column AI Data Dictionary |
-| `/dashboard/tables/[id]/document` | Fullscreen Reference Manual portal |
-| `/dashboard/chat/[connectionId]` | Streaming Zero-Row Privacy Chat Agent |
-| `/dashboard/studio/[connectionId]` | Text-to-SQL Studio |
-| `/dashboard/lineage/[connectionId]` | Interactive ER & lineage graph |
-| `/dashboard/quality/[connectionId]` | Deterministic quality audit & health score |
-| `/dashboard/changes/[connectionId]` | Schema Change Center (versioned snapshots & diffs) |
-| `/dashboard/playground/[connectionId]` | Schema simulation sandbox |
-| `/dashboard/impact/[connectionId]` | Downstream impact simulator |
-| `/dashboard/query` | Direct read-only SQL runner |
-| `/dashboard/integrations/[connectionId]` | MCP & Integrations Center + privacy boundary |
-| `/api/chat-agent` | Streaming AI Chat Agent endpoint |
-| `/api/auth/[...all]` | Better Auth handler |
 
 ---
 
 ## Getting Started
 
-### 1. Install dependencies
-
 ```bash
+# 1. Install dependencies
 npm install
+
+# 2. Configure .env (see variables below)
+
+# 3. Development
+npm run dev
+
+# 4. Production build & run
+npm run build
+npm start
 ```
 
-### 2. Configure environment variables
-
-Create `.env` in the repository root:
+### Environment Variables (`.env`)
 
 ```env
 # App database (Neon Postgres with pgvector enabled)
@@ -133,7 +237,7 @@ BETTER_AUTH_URL=http://localhost:3000
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
 
-# Credential vault (64-char hex key recommended; required in production)
+# Credential vault (64-char hex key; required in production)
 CREDENTIALS_ENCRYPTION_KEY=your_64_char_hex_key
 
 # AI & Hybrid RAG
@@ -142,74 +246,44 @@ GEMINI_MODEL=gemini-2.5-flash
 MIXEDBREAD_API_KEY=your_mixedbread_api_key
 GROQ_API_KEY=your_groq_api_key
 
-# Optional shared Neo4j instance (connections can also supply their own URI in /connect)
+# Optional shared Neo4j instance (connections can also supply their own in /connect)
 NEO4J_URI=neo4j+s://your-instance.databases.neo4j.io
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=your_neo4j_password
 ```
 
-### 3. Run in development or production
-
-```bash
-# Development
-npm run dev
-
-# Production (recommended for realistic navigation speed)
-npm run build
-npm start
-```
-
-Open [http://localhost:3000](http://localhost:3000).
-
 ---
 
 ## Verification & Tests
 
-Run the unit test suite (49/49 passing across 16 suites — covers canonical contracts, credential encryption, SQL safety, metadata-only dictionary engine, Hybrid RAG/BM25/RRF, quality audit, chat agent tool contract, dashboard stats/filters/builder, semantic classification, glossary matching, intent classification, privacy guard/small-group suppression, hybrid network detection, and URI builder):
+Run the unit tests, typecheck, and production build:
 
 ```bash
-npx tsx --test \
-  src/lib/intelligence/__tests__/phase1.test.ts \
-  src/lib/intelligence/__tests__/phase2.test.ts \
-  src/lib/intelligence/__tests__/phase3.test.ts \
-  src/lib/intelligence/__tests__/phase4_5.test.ts \
-  src/lib/intelligence/__tests__/chat-agent.test.ts \
-  src/lib/intelligence/__tests__/dashboard-agent.test.ts \
-  src/lib/intelligence/__tests__/semantic-evolution.test.ts \
-  src/lib/security/__tests__/network.test.ts \
-  src/lib/security/__tests__/uri-builder.test.ts
-```
+# Full unit test suite
+npx tsx --test src/lib/intelligence/__tests__/*.test.ts src/lib/security/__tests__/*.test.ts src/lib/cache/__tests__/*.test.ts
 
-Typecheck and build:
-
-```bash
+# Typecheck & production build
 npx tsc --noEmit
 npm run build
 ```
 
----
-
-## VS Code / Cursor MCP Integration
-
-Use DataLens AI directly inside **Cursor**, **VS Code**, or compatible MCP clients:
-
-```bash
-cd vscode-extension/mcp-server
-npm install && npm run build
-```
-
-Copy `.cursor/mcp.json.example` to `.cursor/mcp.json` and set `DATALENS_DATABASE_URL`. See [vscode/README.md](vscode/README.md) for client setup details.
+Latest verified results:
+- **68/68** unit tests across 25 suites (prior to Redis removal) + **3/3** local LRU cache tests after
+- `npx tsc --noEmit` → **`TSC_OK`**
+- `npm run build` → **`18/18`** static pages generated cleanly
 
 ---
 
-## Security Highlights
+## Changelog / Release Updates
 
-- **AES-256-GCM encryption** for stored database and Neo4j credentials (`enc:v1:` format).
-- **HMAC-SHA256 URI fingerprinting** for duplicate connection detection without comparing plaintext credentials.
-- **Connection isolation** via `resolveAuthorizedConnection()` on every server action — database URIs are never sent to the browser.
-- **Read-only SQL enforcement** with AST/keyword blocking, dialect-safe identifier quoting, `SET LOCAL statement_timeout`, parameterized filters, and row limits.
-- **Strict Zero-Row Privacy** enforced by `assertNoRowLevelData()`, `redactSecretsFromText()`, and deterministic `suppressSmallGroups()` small-group suppression *(explicitly not formal differential privacy)* in `src/lib/intelligence/privacy-guard.ts`.
-- **No permanent raw row storage**.
+### `v2.0.0` — Two-Stage Onboarding, Unified SQL Studio & Local Caching
+- **Added Stage 1** (`/connect/review/[connectionId]`): editable AI database understanding, domain/rule/ambiguity review, revision history, and explicit user approval before workspace generation.
+- **Added Stage 2** (`/connect/dashboard-intent/[connectionId]`): 6-section analytics intent consultation with AI goal interpreter and live blueprint summary feeding the AI Dashboard Architect.
+- **Added Unified SQL Studio** (`/dashboard/visual-studio/[connectionId]`): drag-and-drop FK diagram canvas, unclipped `12px` handles, position-aware diamond join edges, Document Outline, AI Diagram Builder, nested `WHERE` groups, SQL-Only Mode, paginated CSV results, inline **Bar/Line/Area Chart** tab, and click-to-open sidebar drawer.
+- **Added Per-Connection Settings** (`/dashboard/settings/[connectionId]`): rename/notes, redacted details, Stage 1/2 quick links, and Danger Zone deletion requiring typed `delete my connection`.
+- **Added Local Caching**: bounded per-user, per-connection Server LRU (`500` entries, O(1) epoch invalidation) + browser `localStorage` TTL cache (zero external Redis required).
+- **Updated Landing Page** across all 8 sections to reflect the full DataLens AI platform.
+- **Cleaned Up Redundant Routes**: removed `/test-db`, `/dashboard/compliance`, `/dashboard/query`, `StudioClient.tsx`, and unused `PricingSection.tsx`; redirected legacy `/dashboard/studio` URLs to `/dashboard/visual-studio`.
 
 ---
 
