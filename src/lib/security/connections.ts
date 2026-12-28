@@ -49,11 +49,7 @@ export async function getCurrentSessionUserId(): Promise<string | null> {
 }
 
 export function getDemoFallbackUri(): string {
-  return (
-    process.env.FALLBACK_DATABASE_URL ||
-    process.env.NEXT_PUBLIC_FALLBACK_URI ||
-    ""
-  ).trim();
+  return (process.env.FALLBACK_DATABASE_URL || "").trim();
 }
 
 export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeConnectionDTO {
@@ -112,11 +108,11 @@ export async function resolveAuthorizedConnection(
   }
 
   const sessionUserId = await getCurrentSessionUserId();
-  if (sessionUserId && explicitUserId && sessionUserId !== explicitUserId) {
+  if (!sessionUserId) return null;
+  if (explicitUserId && sessionUserId !== explicitUserId) {
     return null;
   }
-  const userId = sessionUserId ?? explicitUserId ?? null;
-  if (!userId) return null;
+  const userId = sessionUserId;
 
   const [conn] = await db
     .select()

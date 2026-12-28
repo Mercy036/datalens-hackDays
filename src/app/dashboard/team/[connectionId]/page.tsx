@@ -120,17 +120,21 @@ export default function TeamCollaborationPage({
           <div className="py-20 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
         ) : tab === "members" ? (
           <div className="space-y-4">
-            <form onSubmit={handleInvite} className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col sm:flex-row gap-2">
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-200">
+              Adding new team members is temporarily disabled while Workspace RBAC is being rolled out. Existing connections remain strictly private to their owner.
+            </div>
+            <form onSubmit={handleInvite} className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col sm:flex-row gap-2 opacity-60">
               <Input
                 type="email"
-                required
+                disabled
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="teammate@company.com"
+                placeholder="teammate@company.com (disabled until Workspace RBAC ships)"
                 className="h-9 text-xs flex-1"
               />
               <select
                 value={inviteRole}
+                disabled
                 onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
                 className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs capitalize"
               >
@@ -138,7 +142,7 @@ export default function TeamCollaborationPage({
                   <option key={r} value={r}>{r}</option>
                 ))}
               </select>
-              <Button type="submit" size="sm" className="h-9 gap-1.5 rounded-lg shrink-0">
+              <Button type="submit" size="sm" disabled className="h-9 gap-1.5 rounded-lg shrink-0">
                 <UserPlus className="w-3.5 h-3.5" /> Add Member
               </Button>
             </form>

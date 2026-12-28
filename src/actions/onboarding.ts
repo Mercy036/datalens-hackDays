@@ -9,8 +9,13 @@ import {
   encryptCredential,
   fingerprintCredential,
 } from "@/src/lib/security/credentials";
-import { classifyConnectionEnvironment, type ConnectionEnvironment } from "@/src/lib/security/network";
+import {
+  assertAllowedDirectConnectionHost,
+  classifyConnectionEnvironment,
+  type ConnectionEnvironment,
+} from "@/src/lib/security/network";
 import { getCurrentSessionUserId } from "@/src/lib/security/connections";
+import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 import { detectDialect, scanDatabase } from "@/src/lib/intelligence/scanner";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { parseSqlDdlToSnapshot } from "@/src/lib/intelligence/ddl-parser";
@@ -187,6 +192,11 @@ async function connectAndInitializeDatabaseInner(
     };
   }
 
+  const hostCheck = assertAllowedDirectConnectionHost(trimmedUri, "Database");
+  if (!hostCheck.allowed) {
+    return { success: false, error: hostCheck.error, steps };
+  }
+
   const environment = classifyConnectionEnvironment(trimmedUri);
   const provider =
     input.provider || (dialect === "postgres" ? "postgresql" : dialect);
@@ -195,6 +205,10 @@ async function connectAndInitializeDatabaseInner(
   let customNeo4j = null;
   if (input.customNeo4j?.uri?.trim()) {
     const neoUri = input.customNeo4j.uri.trim();
+    const neoHostCheck = assertAllowedDirectConnectionHost(neoUri, "Neo4j");
+    if (!neoHostCheck.allowed) {
+      return { success: false, error: neoHostCheck.error, steps };
+    }
     const neoUser = input.customNeo4j.user?.trim() || "neo4j";
     const neoPassword = input.customNeo4j.password || "";
     const neoDatabase = input.customNeo4j.database?.trim() || null;
@@ -239,6 +253,7 @@ async function connectAndInitializeDatabaseInner(
   const existingConns = await db
     .select({
       id: connections.id,
+      workspaceId: connections.workspaceId,
       tableUri: connections.tableUri,
       uriFingerprint: connections.uriFingerprint,
     })
@@ -254,6 +269,7 @@ async function connectAndInitializeDatabaseInner(
     }
   });
 
+  const { workspaceId } = await ensurePersonalWorkspace(userId);
   let connectionId: string;
   let alreadyExists = false;
 
@@ -266,6 +282,7 @@ async function connectAndInitializeDatabaseInner(
         name: input.name.trim() || `${provider.toUpperCase()} (${environment})`,
         environment,
         uriFingerprint: fingerprint,
+        ...(match.workspaceId ? {} : { workspaceId }),
         ...(customNeo4j && {
           neo4jUri: encryptCredential(customNeo4j.uri),
           neo4jUser: encryptCredential(customNeo4j.user),
@@ -280,6 +297,7 @@ async function connectAndInitializeDatabaseInner(
     await db.insert(connections).values({
       id: connectionId,
       userId,
+      workspaceId,
       name: input.name.trim() || `${provider.toUpperCase()} (${environment})`,
       provider,
       environment,
@@ -543,9 +561,11 @@ async function connectFromSqlSchemaActionInner(
   const provider = snapshot.dialect === "postgres" ? "postgresql" : snapshot.dialect;
   const placeholderUri = `schema-upload://${provider}/${encodeURIComponent(dbName.toLowerCase().replace(/\s+/g, "_"))}`;
 
+  const { workspaceId } = await ensurePersonalWorkspace(userId);
   await db.insert(connections).values({
     id: connectionId,
     userId,
+    workspaceId,
     name: dbName,
     provider,
     environment: "schema_only",

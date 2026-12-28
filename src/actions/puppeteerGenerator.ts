@@ -5,6 +5,8 @@ import { marked } from 'marked';
 import { v2 as cloudinary } from 'cloudinary';
 import { db } from '../db';
 import { schemaDocImages } from '../db/schema';
+import { resolveAuthorizedConnection } from '@/src/lib/security/connections';
+import { redactSecretsFromText } from '@/src/lib/intelligence/privacy-guard';
 
 // Configure Cloudinary
 cloudinary.config({
@@ -52,6 +54,10 @@ function generateHtmlTemplate(contentHtml: string) {
 }
 
 export async function generateDocumentationImages(connectionId: string, entityName: string, markdown: string) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false, error: "Unauthorized or connection not found." };
+  }
   console.log(`[Cloudinary] Starting image generation for ${entityName}...`);
 
   const contentHtml = await marked.parse(markdown);
@@ -118,8 +124,8 @@ export async function generateDocumentationImages(connectionId: string, entityNa
     return { success: true, images: generatedImages };
 
   } catch (e: any) {
-    console.error(`[Cloudinary] Failed to generate/upload images for ${entityName}:`, e);
-    return { success: false, error: e.message };
+    console.error(`[Cloudinary] Failed to generate/upload images for ${entityName}:`, redactSecretsFromText(String(e?.message || e)));
+    return { success: false, error: redactSecretsFromText(e?.message || "Image generation failed.") };
   } finally {
     if (browser) {
       await browser.close();
@@ -128,11 +134,15 @@ export async function generateDocumentationImages(connectionId: string, entityNa
 }
 
 export async function saveImageMetadata(connectionId: string, entityName: string, images: { pageNumber: number, imagePath: string }[]) {
+  const resolved = await resolveAuthorizedConnection(connectionId);
+  if (!resolved) {
+    return { success: false, error: "Unauthorized or connection not found." };
+  }
   if (!images || images.length === 0) return { success: true };
 
   try {
     const values = images.map(img => ({
-      connectionId,
+      connectionId: resolved.id,
       entityName,
       pageNumber: img.pageNumber,
       imagePath: img.imagePath // This will now be the https://res.cloudinary.com/... URL
@@ -142,7 +152,7 @@ export async function saveImageMetadata(connectionId: string, entityName: string
     console.log(`[Database] Saved Cloudinary metadata for ${entityName}.`);
     return { success: true };
   } catch (e: any) {
-    console.error(`[Database] Failed to save metadata for ${entityName}:`, e);
-    return { success: false, error: e.message };
+    console.error(`[Database] Failed to save metadata for ${entityName}:`, redactSecretsFromText(String(e?.message || e)));
+    return { success: false, error: redactSecretsFromText(e?.message || "Failed to save image metadata.") };
   }
 }

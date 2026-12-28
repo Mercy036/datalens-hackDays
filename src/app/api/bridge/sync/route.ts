@@ -12,6 +12,7 @@ import { indexKnowledgeForConnection } from "@/src/lib/intelligence/retrieval";
 import { DatabaseSnapshotSchema } from "@/src/lib/intelligence/types";
 import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 import { encryptCredential, fingerprintCredential } from "@/src/lib/security/credentials";
+import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 
 function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token.trim()).digest("hex");
@@ -71,7 +72,7 @@ export async function POST(req: Request) {
 
     if (sessionRow.connectionId) {
       const [existing] = await db
-        .select({ id: connections.id })
+        .select({ id: connections.id, workspaceId: connections.workspaceId })
         .from(connections)
         .where(and(eq(connections.id, sessionRow.connectionId), eq(connections.userId, sessionRow.userId)))
         .limit(1);
@@ -81,14 +82,23 @@ export async function POST(req: Request) {
           { status: 409 }
         );
       }
+      const nextWorkspaceId = existing.workspaceId
+        ? existing.workspaceId
+        : (await ensurePersonalWorkspace(sessionRow.userId)).workspaceId;
       await db
         .update(connections)
-        .set({ lastScannedAt: now, updatedAt: now })
+        .set({
+          lastScannedAt: now,
+          updatedAt: now,
+          ...(existing.workspaceId ? {} : { workspaceId: nextWorkspaceId }),
+        })
         .where(and(eq(connections.id, connectionId), eq(connections.userId, sessionRow.userId)));
     } else {
+      const { workspaceId } = await ensurePersonalWorkspace(sessionRow.userId);
       await db.insert(connections).values({
         id: connectionId,
         userId: sessionRow.userId,
+        workspaceId,
         name: sessionRow.connectionName || snapshot.databaseName || "Local Bridge DB",
         provider,
         environment: "bridge",

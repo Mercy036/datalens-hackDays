@@ -13,6 +13,8 @@ import {
   savedQueries,
   workspaceMembers,
 } from "@/src/db/schema";
+import { headers } from "next/headers";
+import { auth } from "@/src/lib/auth-server";
 import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
@@ -595,37 +597,15 @@ export async function getWorkspaceCollaborationAction(connectionId: string): Pro
 }
 
 export async function addWorkspaceMemberAction(
-  connectionId: string,
-  email: string,
-  role: WorkspaceRole
+  _connectionId: string,
+  _email: string,
+  _role: WorkspaceRole
 ) {
-  try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      return { success: false, error: "Valid email address required." };
-    }
-    const safeRole: WorkspaceRole = ALL_WORKSPACE_ROLES.includes(role) ? role : "viewer";
-
-    await db.insert(workspaceMembers).values({
-      id: crypto.randomUUID(),
-      connectionId: resolved.id,
-      email: cleanEmail,
-      role: safeRole,
-      invitedBy: resolved.userId,
-    });
-    await writeAudit({
-      userId: resolved.userId,
-      connectionId: resolved.id,
-      action: "workspace_member_added",
-      details: { role: safeRole },
-    });
-    revalidatePath(`/dashboard/team/${resolved.id}`);
-    return { success: true };
-  } catch (err: unknown) {
-    return { success: false, error: redactSecretsFromText(err instanceof Error ? err.message : String(err)) };
-  }
+  return {
+    success: false,
+    error:
+      "Adding team members is temporarily disabled until Workspace RBAC is enabled in the next release.",
+  };
 }
 
 export async function updateWorkspaceMemberRoleAction(
@@ -635,7 +615,9 @@ export async function updateWorkspaceMemberRoleAction(
 ) {
   try {
     const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    if (!resolved || resolved.isDemo || !resolved.userId) {
+      return { success: false, error: "Unauthorized. Only the connection owner can manage roles." };
+    }
     const safeRole: WorkspaceRole = ALL_WORKSPACE_ROLES.includes(role) ? role : "viewer";
     await db
       .update(workspaceMembers)
@@ -656,7 +638,9 @@ export async function updateWorkspaceMemberRoleAction(
 export async function removeWorkspaceMemberAction(connectionId: string, memberId: string) {
   try {
     const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    if (!resolved || resolved.isDemo || !resolved.userId) {
+      return { success: false, error: "Unauthorized. Only the connection owner can remove members." };
+    }
     await db
       .delete(workspaceMembers)
       .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.connectionId, resolved.id)));
@@ -670,7 +654,7 @@ export async function addDocCommentAction(input: {
   connectionId: string;
   targetTable: string;
   targetColumn?: string;
-  authorEmail: string;
+  authorEmail?: string;
   body: string;
 }) {
   try {
@@ -679,12 +663,14 @@ export async function addDocCommentAction(input: {
     if (!input.targetTable.trim() || !input.body.trim()) {
       return { success: false, error: "Table name and comment body are required." };
     }
+    const session = await auth.api.getSession({ headers: await headers() });
+    const authorEmail = session?.user?.email || "team@datalens.local";
     await db.insert(docComments).values({
       id: crypto.randomUUID(),
       connectionId: resolved.id,
       targetTable: input.targetTable.trim(),
       targetColumn: input.targetColumn?.trim() || null,
-      authorEmail: input.authorEmail.trim() || "team@datalens.local",
+      authorEmail,
       body: input.body.trim(),
     });
     return { success: true };
