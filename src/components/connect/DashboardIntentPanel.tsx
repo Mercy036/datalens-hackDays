@@ -696,7 +696,12 @@ export function DashboardIntentPanel({
                           <button
                             key={aud}
                             type="button"
-                            onClick={() => setConfig((p) => ({ ...p, audience: toggleItem(p.audience, aud) }))}
+                            onClick={() =>
+                              setConfig((p) => ({
+                                ...p,
+                                audience: toggleItem(p.audience, aud),
+                              }))
+                            }
                             className={cn(
                               "flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs text-left transition-colors",
                               selected
@@ -712,7 +717,12 @@ export function DashboardIntentPanel({
                     </div>
                     <Input
                       value={config.customAudience}
-                      onChange={(e) => setConfig((p) => ({ ...p, customAudience: e.target.value }))}
+                      onChange={(e) =>
+                        setConfig((p) => ({
+                          ...p,
+                          customAudience: e.target.value,
+                        }))
+                      }
                       placeholder="Other audience (optional)…"
                       className="h-9 text-xs bg-background/60"
                     />

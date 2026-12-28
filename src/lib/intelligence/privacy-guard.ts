@@ -62,6 +62,50 @@ export function redactSecretsFromText(input: string): string {
 }
 
 /**
+ * Converts a database/Drizzle error into a concise, UI-safe message.
+ * Never leaks raw `params:` (such as 1024-dim embedding vectors), connection URIs,
+ * API keys, or giant SQL statements to client UIs.
+ */
+export function formatSafeDatabaseError(err: unknown, maxLength = 240): string {
+  const anyErr = err as {
+    message?: unknown;
+    cause?: { message?: unknown; code?: unknown };
+  } | null;
+  const causeMsg =
+    anyErr && typeof anyErr.cause?.message === "string" ? anyErr.cause.message.trim() : "";
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof anyErr?.message === "string"
+        ? anyErr.message
+        : String(err ?? "Unknown database error");
+
+  let base = causeMsg || rawMsg;
+
+  // Strip Drizzle query `params: [...]` tail if it ever appears without a separate cause
+  const paramsIdx = base.search(/\s+params:\s*/i);
+  if (paramsIdx !== -1) {
+    base = base.slice(0, paramsIdx).trim();
+  }
+
+  // If we only have a giant `Failed query: insert into ... values (...)` without a cause, keep verb + target
+  if (!causeMsg && /^Failed query:\s*/i.test(base) && base.length > maxLength) {
+    const match = base.match(/^Failed query:\s*([a-z]+\s+(?:into\s+|from\s+)?["`\w.]+)/i);
+    base = match ? `Database query failed (${match[1]}).` : "Database query failed.";
+  }
+
+  // Attach Postgres SQLSTATE code when available and informative
+  const code = typeof anyErr?.cause?.code === "string" ? anyErr.cause.code : "";
+  if (code && causeMsg && !base.includes(code)) {
+    base = `${base} (code ${code})`;
+  }
+
+  const scrubbed = redactSecretsFromText(base).replace(/\s+/g, " ").trim();
+  if (!scrubbed) return "Database operation failed.";
+  return scrubbed.length > maxLength ? `${scrubbed.slice(0, maxLength - 1).trimEnd()}…` : scrubbed;
+}
+
+/**
  * Aggregate disclosure protection: suppresses rows whose group count falls below `minGroupSize`
  * (replaces count with null and marks `suppressed: true`).
  * Explicitly NOT formal differential privacy — deterministic small-group suppression only.

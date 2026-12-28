@@ -37,7 +37,11 @@ import {
   OnboardingProgressCard,
   type OnboardingProgressState,
 } from "./OnboardingProgressCard";
-import { countUnderstandingReviewStats } from "@/src/lib/intelligence/understanding-core";
+import {
+  countUnderstandingReviewStats,
+  explainColumnConfidence,
+  explainTableConfidence,
+} from "@/src/lib/intelligence/understanding-core";
 import type {
   DatabaseUnderstanding,
   UnderstandingRevision,
@@ -50,17 +54,18 @@ import { cn } from "@/src/lib/utils";
 
 const SECTIONS: Array<{
   key: UnderstandingSectionKey;
+  short: string;
   label: string;
   hint: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { key: "overview", label: "Overview", hint: "Domain & purpose", icon: Database },
-  { key: "tables", label: "Tables & Columns", hint: "Entities & fields", icon: Layers },
-  { key: "relationships", label: "Relationships", hint: "FK & logical links", icon: GitBranch },
-  { key: "metrics", label: "Metrics", hint: "KPIs & formulas", icon: Sigma },
-  { key: "rules", label: "Business Rules", hint: "Logic & lifecycles", icon: BookOpen },
-  { key: "ambiguities", label: "Ambiguities", hint: "Clarifications", icon: HelpCircle },
-  { key: "context", label: "Extra Context", hint: "Org & glossary", icon: Edit3 },
+  { key: "overview", short: "A", label: "Overview", hint: "Domain & purpose", icon: Database },
+  { key: "tables", short: "B", label: "Tables & Columns", hint: "Entities & fields", icon: Layers },
+  { key: "relationships", short: "C", label: "Relationships", hint: "FK & logical links", icon: GitBranch },
+  { key: "metrics", short: "D", label: "Metrics", hint: "KPIs & formulas", icon: Sigma },
+  { key: "rules", short: "E", label: "Business Rules", hint: "Logic & lifecycles", icon: BookOpen },
+  { key: "ambiguities", short: "F", label: "Ambiguities", hint: "Clarifications", icon: HelpCircle },
+  { key: "context", short: "G", label: "Extra Context", hint: "Org & glossary", icon: Edit3 },
 ];
 
 export function AiUnderstandingPanel({
@@ -288,12 +293,11 @@ export function AiUnderstandingPanel({
         transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
         className="relative w-full space-y-6 pb-28"
       >
-        {/* 3-Step Onboarding Rail */}
+        {/* 4-Step Onboarding Rail (matches Stage 2 Dashboard Intent) */}
         <div className="flex flex-wrap items-center justify-between gap-4 px-1">
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              <CheckCircle2 className="w-3.5 h-3.5 text-primary" />
-              <span>1. Connect</span>
+              <CheckCircle2 className="w-3.5 h-3.5 text-primary" /> 1. Connect
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/40" />
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary/12 text-primary border border-primary/25 font-medium">
@@ -301,15 +305,14 @@ export function AiUnderstandingPanel({
               2. Review &amp; Enrich
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/40" />
-            <span className="text-muted-foreground/70">3. Generate Workspace</span>
+            <span className="text-muted-foreground/70">3. Dashboard Intent</span>
+            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/40" />
+            <span className="text-muted-foreground/70">4. Generate</span>
           </div>
 
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-zinc-200/70 dark:bg-zinc-800/70 text-muted-foreground border border-border/60 dark:border-white/[0.08]">
               <ShieldCheck className="w-3 h-3 text-primary" />
-              Metadata Only · Zero Rows
-            </span>
-            <span className="text-[11px] font-mono text-muted-foreground px-2.5 py-1 rounded-full bg-zinc-200/50 dark:bg-zinc-800/50">
               {session.dialect.toUpperCase()} · {session.environment}
             </span>
           </div>
@@ -412,80 +415,61 @@ export function AiUnderstandingPanel({
           )}
         </div>
 
-      {/* Balanced 2-Column Review Workspace (natural page scroll, zero trapped scrollbars!) */}
-      <div className="flex flex-col lg:flex-row gap-6 items-start">
-        {/* Left Navigation Rail */}
-        <aside className="w-full lg:w-[236px] shrink-0 lg:sticky lg:top-6 space-y-1">
-          <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-            Review Sections
-          </p>
-          {SECTIONS.map((sec) => {
-            const Icon = sec.icon;
-            const approved = draft.approvedSections.includes(sec.key);
-            const isActive = activeSection === sec.key;
-            const badge =
-              sec.key === "tables"
-                ? draft.tables.length
-                : sec.key === "relationships"
-                  ? draft.relationships.length
-                  : sec.key === "metrics"
-                    ? draft.metrics.filter((m) => m.included).length
-                    : sec.key === "rules"
-                      ? draft.rules.length
-                      : sec.key === "ambiguities"
-                        ? draft.ambiguities.filter((a) => a.status === "open").length
-                        : null;
+      {/* Horizontal Step Pills (identical layout to Stage 2 / Step 3) */}
+      <div className="flex flex-wrap gap-1.5">
+        {SECTIONS.map((sec) => {
+          const isActive = activeSection === sec.key;
+          const approved = draft.approvedSections.includes(sec.key);
+          const badge =
+            sec.key === "tables"
+              ? draft.tables.length
+              : sec.key === "relationships"
+                ? draft.relationships.length
+                : sec.key === "metrics"
+                  ? draft.metrics.filter((m) => m.included).length
+                  : sec.key === "rules"
+                    ? draft.rules.length
+                    : sec.key === "ambiguities"
+                      ? draft.ambiguities.filter((a) => a.status === "open").length
+                      : null;
 
-            return (
-              <button
-                key={sec.key}
-                type="button"
-                onClick={() => setActiveSection(sec.key)}
-                className={cn(
-                  "w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left transition-colors border",
-                  isActive
-                    ? "bg-primary/10 border-primary/25 text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground hover:bg-zinc-200/60 dark:hover:bg-zinc-800/55"
-                )}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    className={cn(
-                      "w-4 h-4 shrink-0",
-                      isActive ? "text-primary" : "text-muted-foreground/75"
-                    )}
-                  />
-                  <span className="min-w-0 leading-tight">
-                    <span className={cn("block text-[13px] truncate", isActive ? "font-semibold" : "font-medium")}>
-                      {sec.label}
-                    </span>
-                    <span className="block text-[10px] text-muted-foreground/75 truncate">
-                      {sec.hint}
-                    </span>
-                  </span>
-                </span>
-                <span className="flex items-center gap-1.5 shrink-0">
-                  {badge !== null && (
-                    <span
-                      className={cn(
-                        "text-[10px] px-1.5 py-0.5 rounded-md tabular-nums",
-                        sec.key === "ambiguities" && badge > 0
-                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                          : "bg-secondary text-muted-foreground"
-                      )}
-                    >
-                      {badge}
-                    </span>
+          return (
+            <button
+              key={sec.key}
+              type="button"
+              onClick={() => setActiveSection(sec.key)}
+              className={cn(
+                "inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors",
+                isActive
+                  ? "bg-primary/12 border-primary/30 text-foreground"
+                  : "border-transparent bg-card/40 dark:bg-zinc-900/40 text-muted-foreground hover:text-foreground hover:bg-zinc-800/40"
+              )}
+            >
+              <span className={cn("text-[10px] font-mono", isActive ? "text-primary" : "text-muted-foreground/70")}>
+                {sec.short}
+              </span>
+              {sec.label}
+              {badge !== null && (
+                <span
+                  className={cn(
+                    "text-[10px] px-1.5 py-0.5 rounded-md tabular-nums",
+                    sec.key === "ambiguities" && badge > 0
+                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                      : "bg-secondary/80 text-muted-foreground"
                   )}
-                  {approved && <CheckCircle2 className="w-3.5 h-3.5 text-primary" />}
+                >
+                  {badge}
                 </span>
-              </button>
-            );
-          })}
-        </aside>
+              )}
+              {approved && <CheckCircle2 className="w-3 h-3 text-primary" />}
+            </button>
+          );
+        })}
+      </div>
 
-        {/* Right Active Section Canvas */}
-        <div className="flex-1 min-w-0 w-full">
+      {/* Main Split: Active Section Canvas (2/3) + Live Review Summary (1/3) — mirrors Step 3 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        <div className="lg:col-span-2 min-w-0">
           <AnimatePresence mode="wait">
             <motion.div
               key={activeSection}
@@ -632,6 +616,8 @@ export function AiUnderstandingPanel({
                   <div className="space-y-3">
                     {filteredTables.map((t) => {
                       const open = expandedTable === t.key;
+                      const tableReasons = explainTableConfidence(t, draft.relationships);
+                      const isLowConfTable = !t.verified && t.confidence < 0.75;
                       return (
                         <div
                           key={t.key}
@@ -653,13 +639,22 @@ export function AiUnderstandingPanel({
                               ) : (
                                 <ChevronRight className="w-4 h-4 text-muted-foreground/60 shrink-0" />
                               )}
-                              <span className="font-mono text-[13px] font-semibold truncate">{t.key}</span>
-                              <span className="hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded-full bg-secondary/80 text-muted-foreground shrink-0">
-                                {t.domain}
-                              </span>
-                              <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
-                                {t.columns.length} cols
-                              </span>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="font-mono text-[13px] font-semibold truncate">{t.key}</span>
+                                  <span className="hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded-full bg-secondary/80 text-muted-foreground shrink-0">
+                                    {t.domain}
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                                    {t.columns.length} cols
+                                  </span>
+                                </div>
+                                {isLowConfTable && tableReasons[0] && (
+                                  <p className="text-[10.5px] text-amber-600/90 dark:text-amber-400/90 truncate mt-0.5">
+                                    Why low conf.: {tableReasons[0]}
+                                  </p>
+                                )}
+                              </div>
                             </div>
                             <div className="flex items-center gap-2.5 shrink-0">
                               <span
@@ -679,6 +674,29 @@ export function AiUnderstandingPanel({
 
                           {open && (
                             <div className="px-4 pb-4 pt-3 border-t border-border/45 space-y-4 text-xs">
+                              {isLowConfTable && tableReasons.length > 0 && (
+                                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                    Why this table has lower confidence ({Math.round(t.confidence * 100)}%)
+                                  </p>
+                                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-amber-700/90 dark:text-amber-200/90">
+                                    {tableReasons.map((reason, idx) => (
+                                      <li key={idx}>{reason}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {!isLowConfTable && t.evidence && t.evidence.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground">Evidence:</span>
+                                  {t.evidence.slice(0, 4).map((ev, idx) => (
+                                    <span key={idx} className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                                      {ev}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div className="space-y-1">
                                   <label className="text-[10.5px] font-medium text-muted-foreground">
@@ -791,13 +809,16 @@ export function AiUnderstandingPanel({
                                     <tr className="border-b border-border/50 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                                       <th className="px-3.5 py-2.5">Column</th>
                                       <th className="px-3.5 py-2.5">Type</th>
-                                      <th className="px-3.5 py-2.5">Business Meaning</th>
+                                      <th className="px-3.5 py-2.5">Business Meaning &amp; Confidence</th>
                                       <th className="px-3.5 py-2.5 text-center w-20">Verified</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-border/35">
-                                    {t.columns.map((c) => (
-                                      <tr key={c.name} className="hover:bg-secondary/25 transition-colors">
+                                    {t.columns.map((c) => {
+                                      const colReasons = explainColumnConfidence(c);
+                                      const isLowCol = !c.verified && c.confidence < 0.75;
+                                      return (
+                                      <tr key={c.name} className="hover:bg-secondary/25 transition-colors align-top">
                                         <td className="px-3.5 py-2 font-mono font-medium whitespace-nowrap">
                                           {c.name}
                                           {c.isPrimaryKey && (
@@ -815,29 +836,48 @@ export function AiUnderstandingPanel({
                                           {c.dataType}
                                         </td>
                                         <td className="px-3.5 py-1.5 min-w-[260px]">
-                                          <input
-                                            type="text"
-                                            value={c.businessMeaning}
-                                            onChange={(e) =>
-                                              mutate(
-                                                (prev) => ({
-                                                  ...prev,
-                                                  tables: prev.tables.map((x) =>
-                                                    x.key === t.key
-                                                      ? {
-                                                          ...x,
-                                                          columns: x.columns.map((col) =>
-                                                            col.name === c.name ? { ...col, businessMeaning: e.target.value } : col
-                                                          ),
-                                                        }
-                                                      : x
-                                                  ),
-                                                }),
-                                                "tables"
-                                              )
-                                            }
-                                            className="w-full h-8 rounded-md border border-transparent hover:border-border/70 focus:border-primary/50 bg-transparent focus:bg-background px-2 text-xs focus:outline-none transition-colors"
-                                          />
+                                          <div className="flex items-center gap-1.5">
+                                            <input
+                                              type="text"
+                                              value={c.businessMeaning}
+                                              onChange={(e) =>
+                                                mutate(
+                                                  (prev) => ({
+                                                    ...prev,
+                                                    tables: prev.tables.map((x) =>
+                                                      x.key === t.key
+                                                        ? {
+                                                            ...x,
+                                                            columns: x.columns.map((col) =>
+                                                              col.name === c.name ? { ...col, businessMeaning: e.target.value } : col
+                                                            ),
+                                                          }
+                                                        : x
+                                                    ),
+                                                  }),
+                                                  "tables"
+                                                )
+                                              }
+                                              className="w-full h-8 rounded-md border border-transparent hover:border-border/70 focus:border-primary/50 bg-transparent focus:bg-background px-2 text-xs focus:outline-none transition-colors"
+                                            />
+                                            <span
+                                              className={cn(
+                                                "text-[9.5px] font-medium px-1.5 py-0.5 rounded-full tabular-nums shrink-0",
+                                                c.verified
+                                                  ? "bg-primary/12 text-primary"
+                                                  : isLowCol
+                                                    ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                                                    : "bg-secondary/70 text-muted-foreground"
+                                              )}
+                                            >
+                                              {c.verified ? "100%" : `${Math.round(c.confidence * 100)}%`}
+                                            </span>
+                                          </div>
+                                          {isLowCol && colReasons.length > 0 && (
+                                            <p className="px-2 pt-0.5 pb-1 text-[10px] leading-snug text-amber-600/90 dark:text-amber-400/90">
+                                              Why low conf.: {colReasons.join(" · ")}
+                                            </p>
+                                          )}
                                         </td>
                                         <td className="px-3.5 py-2 text-center">
                                           <input
@@ -852,7 +892,13 @@ export function AiUnderstandingPanel({
                                                       ? {
                                                           ...x,
                                                           columns: x.columns.map((col) =>
-                                                            col.name === c.name ? { ...col, verified: e.target.checked } : col
+                                                            col.name === c.name
+                                                              ? {
+                                                                  ...col,
+                                                                  verified: e.target.checked,
+                                                                  confidence: e.target.checked ? 1 : col.confidence,
+                                                                }
+                                                              : col
                                                           ),
                                                         }
                                                       : x
@@ -865,7 +911,8 @@ export function AiUnderstandingPanel({
                                           />
                                         </td>
                                       </tr>
-                                    ))}
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               </div>
@@ -1309,6 +1356,66 @@ export function AiUnderstandingPanel({
             </motion.div>
           </AnimatePresence>
         </div>
+
+        {/* Sticky Live Review Summary Card (matches Stage 2 / Step 3 Live Blueprint Summary) */}
+        <aside className="rounded-2xl border border-border/70 dark:border-white/[0.08] bg-card/80 dark:bg-zinc-900/55 backdrop-blur-xl p-5 space-y-4 lg:sticky lg:top-6 text-xs">
+          <div className="flex items-center gap-2 pb-2 border-b border-border/50">
+            <Database className="w-4 h-4 text-primary" />
+            <h3 className="text-sm font-semibold">Live Review Summary</h3>
+          </div>
+          <div className="space-y-3">
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Domain &amp; Confidence</p>
+              <p className="font-medium mt-0.5">
+                {draft.overview.businessDomain || "General"} ·{" "}
+                <span className="text-primary">{draft.overview.verified ? "Verified" : `${Math.round(draft.overview.confidence * 100)}%`}</span>
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Progress</p>
+              <p className="font-medium mt-0.5 tabular-nums">
+                {stats.approvedCount}/{stats.totalSections} sections · {stats.verifiedTables}/{stats.totalTables} tables verified
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Needs Attention</p>
+              <div className="flex flex-wrap gap-1.5 mt-1">
+                <span
+                  className={cn(
+                    "text-[10px] px-2 py-0.5 rounded-full tabular-nums",
+                    stats.lowConfidenceTables > 0
+                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                      : "bg-primary/10 text-primary"
+                  )}
+                >
+                  {stats.lowConfidenceTables} low-conf. table{stats.lowConfidenceTables !== 1 ? "s" : ""}
+                </span>
+                <span
+                  className={cn(
+                    "text-[10px] px-2 py-0.5 rounded-full tabular-nums",
+                    stats.openAmbiguities > 0
+                      ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                      : "bg-primary/10 text-primary"
+                  )}
+                >
+                  {stats.openAmbiguities} open question{stats.openAmbiguities !== 1 ? "s" : ""}
+                </span>
+              </div>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Schema Inventory</p>
+              <p className="text-foreground/85 mt-0.5 tabular-nums">
+                {draft.relationships.length} relationships · {draft.metrics.filter((m) => m.included).length} metrics · {draft.rules.length} rules
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Next Step</p>
+              <p className="text-muted-foreground mt-0.5 leading-relaxed">
+                After approving, you&apos;ll continue to <span className="text-foreground font-medium">3. Dashboard Intent</span> to configure charts &amp; department access.
+              </p>
+            </div>
+          </div>
+        </aside>
       </div>
 
       {/* Generation Summary After Approval */}
@@ -1325,7 +1432,7 @@ export function AiUnderstandingPanel({
                 ) : (
                   <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                 )}
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="font-semibold">{s.step}:</span>{" "}
                   <span className="text-muted-foreground">{s.detail}</span>
                 </div>

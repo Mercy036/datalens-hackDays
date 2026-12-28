@@ -17,7 +17,10 @@ import { detectDialect, scanDatabase } from "@/src/lib/intelligence/scanner";
 import { parseSqlDdlToSnapshot } from "@/src/lib/intelligence/ddl-parser";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
 import { indexKnowledgeForConnection } from "@/src/lib/intelligence/retrieval";
-import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
+import {
+  formatSafeDatabaseError,
+  redactSecretsFromText,
+} from "@/src/lib/intelligence/privacy-guard";
 import { generateAiUnderstandingDraft } from "@/src/lib/intelligence/understanding";
 import {
   DatabaseUnderstandingSchema,
@@ -491,40 +494,123 @@ export async function runApproveWorkspaceWithProgress(
       detail: `Applied user-validated descriptions to ${appliedTables} table(s).`,
     });
 
+    // 3. Save approved Metrics into Metric Registry (upsert by normalized name to prevent duplicates)
     const includedMetrics = draft.metrics.filter(
       (m) => m.included && m.name.trim() && m.formulaSql.trim()
     );
+    const existingMetrics = await db
+      .select({ id: metrics.id, name: metrics.name })
+      .from(metrics)
+      .where(eq(metrics.connectionId, resolved.id));
+    const metricIdByName = new Map(
+      existingMetrics.map((m) => [m.name.trim().toLowerCase(), m.id])
+    );
+    let savedMetricCount = 0;
     for (const m of includedMetrics) {
-      await db.insert(metrics).values({
-        id: crypto.randomUUID(),
-        connectionId: resolved.id,
-        name: m.name.trim(),
-        definition: m.definition.trim() || m.name.trim(),
-        formulaSql: m.formulaSql.trim(),
-        sourceTables: m.sourceTables,
-        sourceColumns: [],
-        dependsOnMetricIds: [],
-        unit: m.unit || null,
-        format: m.unit === "currency" ? "currency" : "number",
-        status: m.verified ? "approved" : "draft",
-        version: 1,
-        createdBy: resolved.userId,
-        createdAt: now,
-        updatedAt: now,
-      });
+      const cleanName = m.name.trim();
+      const normKey = cleanName.toLowerCase();
+      const existingId = metricIdByName.get(normKey);
+      if (existingId) {
+        await db
+          .update(metrics)
+          .set({
+            name: cleanName,
+            definition: m.definition.trim() || cleanName,
+            formulaSql: m.formulaSql.trim(),
+            sourceTables: m.sourceTables,
+            unit: m.unit || null,
+            format: m.unit === "currency" ? "currency" : "number",
+            status: m.verified ? "approved" : "draft",
+            updatedAt: now,
+          })
+          .where(eq(metrics.id, existingId));
+      } else {
+        const newId = crypto.randomUUID();
+        await db.insert(metrics).values({
+          id: newId,
+          connectionId: resolved.id,
+          name: cleanName,
+          definition: m.definition.trim() || cleanName,
+          formulaSql: m.formulaSql.trim(),
+          sourceTables: m.sourceTables,
+          sourceColumns: [],
+          dependsOnMetricIds: [],
+          unit: m.unit || null,
+          format: m.unit === "currency" ? "currency" : "number",
+          status: m.verified ? "approved" : "draft",
+          version: 1,
+          createdBy: resolved.userId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        metricIdByName.set(normKey, newId);
+      }
+      savedMetricCount++;
     }
     steps.push({
       step: "Metric Registry",
       status: "ok",
-      detail: `Registered ${includedMetrics.length} business metric(s).`,
+      detail: `Registered ${savedMetricCount} business metric(s).`,
     });
+
+    // 4. Save Business Terminology, Context & Answered Ambiguities into Glossary (upsert by normalized term)
+    const existingGlossary = await db
+      .select({ id: glossaryTerms.id, term: glossaryTerms.term })
+      .from(glossaryTerms)
+      .where(eq(glossaryTerms.connectionId, resolved.id));
+    const glossaryIdByTerm = new Map(
+      existingGlossary.map((g) => [g.term.trim().toLowerCase(), g.id])
+    );
+    const upsertGlossaryEntry = async (entry: {
+      term: string;
+      definition: string;
+      synonyms: string[];
+      relatedTables: string[];
+      mappedColumns: string[];
+      status: string;
+      provenance: string;
+    }) => {
+      const cleanTerm = entry.term.trim();
+      const normKey = cleanTerm.toLowerCase();
+      const existingId = glossaryIdByTerm.get(normKey);
+      if (existingId) {
+        await db
+          .update(glossaryTerms)
+          .set({
+            term: cleanTerm,
+            definition: entry.definition,
+            synonyms: entry.synonyms,
+            relatedTables: entry.relatedTables,
+            mappedColumns: entry.mappedColumns,
+            status: entry.status,
+            provenance: entry.provenance,
+            updatedAt: now,
+          })
+          .where(eq(glossaryTerms.id, existingId));
+      } else {
+        const newId = crypto.randomUUID();
+        await db.insert(glossaryTerms).values({
+          id: newId,
+          connectionId: resolved.id,
+          term: cleanTerm,
+          definition: entry.definition,
+          synonyms: entry.synonyms,
+          relatedTables: entry.relatedTables,
+          mappedColumns: entry.mappedColumns,
+          status: entry.status,
+          provenance: entry.provenance,
+          createdBy: resolved.userId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        glossaryIdByTerm.set(normKey, newId);
+      }
+    };
 
     let glossCount = 0;
     const ctx = draft.additionalContext;
     if (ctx.organizationDescription.trim()) {
-      await db.insert(glossaryTerms).values({
-        id: crypto.randomUUID(),
-        connectionId: resolved.id,
+      await upsertGlossaryEntry({
         term: "Organization Context",
         definition: `${ctx.organizationDescription.trim()}${ctx.industry ? ` (Industry: ${ctx.industry})` : ""}`,
         synonyms: [],
@@ -532,17 +618,12 @@ export async function runApproveWorkspaceWithProgress(
         mappedColumns: [],
         status: "approved",
         provenance: "user_confirmed",
-        createdBy: resolved.userId,
-        createdAt: now,
-        updatedAt: now,
       });
       glossCount++;
     }
     for (const term of ctx.terminology) {
       if (!term.term.trim() || !term.definition.trim()) continue;
-      await db.insert(glossaryTerms).values({
-        id: crypto.randomUUID(),
-        connectionId: resolved.id,
+      await upsertGlossaryEntry({
         term: term.term.trim(),
         definition: term.definition.trim(),
         synonyms: term.synonyms,
@@ -550,16 +631,11 @@ export async function runApproveWorkspaceWithProgress(
         mappedColumns: [],
         status: "approved",
         provenance: "user_confirmed",
-        createdBy: resolved.userId,
-        createdAt: now,
-        updatedAt: now,
       });
       glossCount++;
     }
     for (const rule of draft.rules) {
-      await db.insert(glossaryTerms).values({
-        id: crypto.randomUUID(),
-        connectionId: resolved.id,
+      await upsertGlossaryEntry({
         term: `Business Rule: ${rule.title}`,
         definition: rule.description,
         synonyms: [],
@@ -567,17 +643,12 @@ export async function runApproveWorkspaceWithProgress(
         mappedColumns: [],
         status: rule.verified ? "approved" : "draft",
         provenance: rule.verified ? "user_confirmed" : "ai_inferred",
-        createdBy: resolved.userId,
-        createdAt: now,
-        updatedAt: now,
       });
       glossCount++;
     }
     for (const amb of draft.ambiguities) {
       if (amb.status === "answered" && amb.answer.trim()) {
-        await db.insert(glossaryTerms).values({
-          id: crypto.randomUUID(),
-          connectionId: resolved.id,
+        await upsertGlossaryEntry({
           term: `Clarification: ${amb.target}`,
           definition: `${amb.question} → ${amb.answer.trim()}`,
           synonyms: [],
@@ -585,9 +656,6 @@ export async function runApproveWorkspaceWithProgress(
           mappedColumns: [amb.target],
           status: "approved",
           provenance: "user_confirmed",
-          createdBy: resolved.userId,
-          createdAt: now,
-          updatedAt: now,
         });
         glossCount++;
       }
@@ -669,13 +737,13 @@ export async function runApproveWorkspaceWithProgress(
         status: idx.success ? "ok" : "warning",
         detail: idx.success
           ? `Indexed ${idx.indexedCount ?? 0} validated metadata documents into pgvector.`
-          : `Skipped: ${idx.error}`,
+          : `Skipped: ${formatSafeDatabaseError(idx.error)}`,
       });
     } catch (e: unknown) {
       steps.push({
         step: "RAG Vector Index",
         status: "warning",
-        detail: `Skipped: ${redactSecretsFromText(e instanceof Error ? e.message : String(e))}`,
+        detail: `Skipped: ${formatSafeDatabaseError(e)}`,
       });
     }
 
@@ -697,7 +765,7 @@ export async function runApproveWorkspaceWithProgress(
 
     return { success: true, steps };
   } catch (err: unknown) {
-    const msg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
+    const msg = formatSafeDatabaseError(err);
     emit({ type: "error", error: msg });
     return { success: false, steps, error: msg };
   }

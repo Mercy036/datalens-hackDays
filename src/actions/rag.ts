@@ -10,7 +10,10 @@ import {
   resolveAuthorizedConnection,
 } from "@/src/lib/security/connections";
 import { assertNoRowLevelData, getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
-import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
+import {
+  formatSafeDatabaseError,
+  redactSecretsFromText,
+} from "@/src/lib/intelligence/privacy-guard";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
 import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
 import { analyzeSchemaQuality } from "@/src/lib/intelligence/quality-core";
@@ -78,8 +81,8 @@ export async function indexRemoteDatabase(connectionId: string, _connectionStrin
       message: `Indexed ${res.indexedCount} metadata-only documents into the unified knowledge store.`,
     };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error("pgvector Indexing Error:", error);
+    const message = formatSafeDatabaseError(error);
+    console.error("pgvector Indexing Error:", message);
     return { success: false, error: message };
   }
 }
