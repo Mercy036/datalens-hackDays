@@ -10,6 +10,71 @@ export const ExtractedGoalInterpretationSchema = z.object({
 });
 export type ExtractedGoalInterpretation = z.infer<typeof ExtractedGoalInterpretationSchema>;
 
+export const TableCombinationChartTypeSchema = z.enum([
+  "auto",
+  "kpi",
+  "bar",
+  "line",
+  "area",
+  "pie",
+  "scatter",
+  "radar",
+  "composed",
+  "table",
+]);
+export type TableCombinationChartType = z.infer<typeof TableCombinationChartTypeSchema>;
+
+export const TableCombinationSchema = z.object({
+  id: z.string(),
+  label: z.string().default(""),
+  leftTable: z.string().min(1),
+  leftColumn: z.string().min(1),
+  joinType: z.enum(["INNER", "LEFT", "RIGHT"]).default("INNER"),
+  rightTable: z.string().min(1),
+  rightColumn: z.string().min(1),
+  extraColumns: z.array(z.string()).default([]),
+  chartType: TableCombinationChartTypeSchema.default("auto"),
+  tags: z.array(z.string()).default([]),
+  note: z.string().default(""),
+  isVerifiedFk: z.boolean().default(false),
+});
+export type TableCombination = z.infer<typeof TableCombinationSchema>;
+
+export const DashboardFocusSelectionSchema = z.object({
+  preferredTables: z.array(z.string()).default([]),
+  preferredColumns: z.array(z.string()).default([]),
+  customTags: z.array(z.string()).default([]),
+  tableCombinations: z.array(TableCombinationSchema).default([]),
+});
+export type DashboardFocusSelection = z.infer<typeof DashboardFocusSelectionSchema>;
+
+export type SchemaExplorerColumn = {
+  name: string;
+  dataType: string;
+  isPrimaryKey?: boolean;
+  isForeignKey?: boolean;
+};
+
+export type SchemaExplorerTable = {
+  schema: string;
+  name: string;
+  fullName: string;
+  purpose?: string;
+  columns: SchemaExplorerColumn[];
+};
+
+export type SchemaExplorerRelationship = {
+  sourceTable: string;
+  sourceColumn: string;
+  targetTable: string;
+  targetColumn: string;
+};
+
+export type SchemaExplorerSummary = {
+  tables: SchemaExplorerTable[];
+  relationships: SchemaExplorerRelationship[];
+};
+
 export const DashboardIntentConfigSchema = z.object({
   // Section A: Business Objectives
   objectives: z.array(z.string()).default([]),
@@ -17,22 +82,28 @@ export const DashboardIntentConfigSchema = z.object({
   plainEnglishGoal: z.string().default(""),
   extractedInterpretation: ExtractedGoalInterpretationSchema.nullable().default(null),
 
-  // Section B: Audience & Detail
+  // Section B: Data Focus, Priority Features & Table Combinations
+  preferredTables: z.array(z.string()).default([]),
+  preferredColumns: z.array(z.string()).default([]),
+  customTags: z.array(z.string()).default([]),
+  tableCombinations: z.array(TableCombinationSchema).default([]),
+
+  // Section C: Audience & Detail
   audience: z.array(z.string()).default(["Business owner / Founder"]),
   customAudience: z.string().default(""),
   detailLevel: z.enum(["executive", "balanced", "detailed"]).default("balanced"),
 
-  // Section C: Visualization Preferences
+  // Section D: Visualization Preferences
   autoCharts: z.boolean().default(true),
   visualizationTypes: z.array(z.string()).default(["kpi", "bar", "line", "pie", "table"]),
   chartCountPreset: z.enum(["compact", "standard", "detailed", "custom"]).default("standard"),
   customChartCount: z.number().int().min(3).max(24).default(8),
 
-  // Section D: Metrics & Calculations
+  // Section E: Metrics & Calculations
   autoMetrics: z.boolean().default(true),
   calculations: z.array(z.string()).default(["Sum & totals", "Average", "Count & distinct count", "Rankings"]),
 
-  // Section E: Analytical Preferences
+  // Section F: Analytical Preferences
   dimensions: z.array(z.string()).default([]),
   timeRange: z
     .enum(["7d", "30d", "3m", "6m", "12m", "all", "custom", "ai_recommended"])
@@ -40,7 +111,7 @@ export const DashboardIntentConfigSchema = z.object({
   customTimeRange: z.string().default(""),
   analysisTypes: z.array(z.string()).default(["Trend analysis", "Comparative analysis", "Performance rankings"]),
 
-  // Section F: Final Preferences
+  // Section G: Final Preferences
   layout: z.enum(["executive", "balanced", "analytical"]).default("balanced"),
   monitoringMode: z.enum(["historical", "realtime"]).default("historical"),
   includeAiSummaries: z.boolean().default(true),
@@ -143,6 +214,49 @@ export function deriveContextualIntentSuggestions(
 }
 
 /**
+ * Formats user-selected priority tables, preferred columns/features, tags, and
+ * explicit table-to-table combinations into grounded prompt instructions.
+ */
+export function buildFocusPromptSection(focus: DashboardFocusSelection): string {
+  const lines: string[] = [];
+
+  if (focus.preferredTables.length > 0) {
+    lines.push(
+      `- Major Priority Tables (build core KPIs & charts around these first): ${focus.preferredTables.join(", ")}`
+    );
+  }
+  if (focus.preferredColumns.length > 0) {
+    lines.push(
+      `- Preferred Columns / Features (prioritize as metrics, axes, filters, or table columns): ${focus.preferredColumns.join(", ")}`
+    );
+  }
+  if (focus.customTags.length > 0) {
+    lines.push(
+      `- User Focus Tags / Topics (group, filter, or label relevant widgets around these concepts where supported by schema): ${focus.customTags.join(", ")}`
+    );
+  }
+  if (focus.tableCombinations.length > 0) {
+    lines.push(`- Explicit Multi-Table Combinations to Build:`);
+    for (const combo of focus.tableCombinations) {
+      const tagPart = combo.tags.length > 0 ? ` | Tags: ${combo.tags.join(", ")}` : "";
+      const extraPart =
+        combo.extraColumns.length > 0
+          ? ` | Include fields: ${combo.extraColumns.join(", ")}`
+          : "";
+      const notePart = combo.note.trim() ? ` | Goal: "${combo.note.trim()}"` : "";
+      const fkLabel = combo.isVerifiedFk ? "Verified FK" : "User-defined join";
+      const labelPrefix = combo.label.trim() ? `"${combo.label.trim()}" — ` : "";
+      lines.push(
+        `  * ${labelPrefix}${combo.leftTable}.${combo.leftColumn} ${combo.joinType} JOIN ${combo.rightTable}.${combo.rightColumn} [${fkLabel}] | Preferred chart: ${combo.chartType}${extraPart}${tagPart}${notePart}`
+      );
+    }
+  }
+
+  if (lines.length === 0) return "";
+  return `\nDATA FOCUS & TABLE COMBINATIONS (HIGHEST PRIORITY):\n${lines.join("\n")}`;
+}
+
+/**
  * Merges Stage 1 (User-Approved Database Understanding) AND Stage 2 (Dashboard Intent Config)
  * into a grounded, unambiguous prompt for the 12-tool AI Dashboard Architect.
  */
@@ -226,6 +340,15 @@ export function buildDashboardPromptFromIntent(
   parts.push(
     `- Layout: ${intent.layout}, Mode: ${intent.monitoringMode}, Filters: ${intent.includeFilters ? "Yes" : "No"}, Written Summaries: ${intent.includeAiSummaries ? "Yes" : "No"}`
   );
+  const focusSection = buildFocusPromptSection({
+    preferredTables: intent.preferredTables,
+    preferredColumns: intent.preferredColumns,
+    customTags: intent.customTags,
+    tableCombinations: intent.tableCombinations,
+  });
+  if (focusSection) {
+    parts.push(focusSection);
+  }
   parts.push(
     `\nCRITICAL: Never invent tables, columns, or unsupported calculations. Only create SQL widgets backed by verified columns in get_data_dictionary.`
   );

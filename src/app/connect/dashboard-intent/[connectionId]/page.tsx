@@ -54,6 +54,7 @@ export default function DashboardIntentPage({
         connectionName={data.connectionName}
         dialect={data.dialect}
         environment={data.environment}
+        schemaContext={data.schemaContext}
         suggestions={data.suggestions}
         initialConfig={data.existingConfig ?? data.suggestions.defaultConfig}
       />

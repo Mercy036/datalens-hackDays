@@ -2,6 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildDashboardPromptFromIntent,
+  buildFocusPromptSection,
+  DashboardFocusSelectionSchema,
   DashboardIntentConfigSchema,
   deriveContextualIntentSuggestions,
 } from "../dashboard-intent";
@@ -101,5 +103,64 @@ describe("Stage 2: Dashboard Intent & Context Engine", () => {
     assert.ok(prompt.includes("9999-01-01"));
     assert.ok(prompt.includes("4-6 widgets"));
     assert.ok(prompt.includes("Compare active salary by department"));
+  });
+
+  it("supports priority tables, preferred fields, tags, and explicit table combinations (backwards-compatible)", () => {
+    // Old saved intent without new fields parses cleanly
+    const legacy = DashboardIntentConfigSchema.parse({ objectives: ["Revenue"] });
+    assert.deepEqual(legacy.preferredTables, []);
+    assert.deepEqual(legacy.preferredColumns, []);
+    assert.deepEqual(legacy.customTags, []);
+    assert.deepEqual(legacy.tableCombinations, []);
+
+    const focus = DashboardFocusSelectionSchema.parse({
+      preferredTables: ["salary", "department"],
+      preferredColumns: ["salary.amount", "department.name"],
+      customTags: ["compensation", "active"],
+      tableCombinations: [
+        {
+          id: "c1",
+          label: "Salary Spend by Department",
+          leftTable: "salary",
+          leftColumn: "employee_id",
+          joinType: "INNER",
+          rightTable: "department",
+          rightColumn: "id",
+          extraColumns: ["salary.amount", "department.name"],
+          chartType: "bar",
+          tags: ["executive", "budget"],
+          note: "Compare total active salary across departments",
+          isVerifiedFk: false,
+        },
+        {
+          id: "c2",
+          label: "Employee Salaries",
+          leftTable: "salary",
+          leftColumn: "employee_id",
+          joinType: "LEFT",
+          rightTable: "employee",
+          rightColumn: "id",
+          chartType: "table",
+          isVerifiedFk: true,
+        },
+      ],
+    });
+
+    const section = buildFocusPromptSection(focus);
+    assert.ok(section.includes("salary, department"));
+    assert.ok(section.includes("salary.amount, department.name"));
+    assert.ok(section.includes("compensation, active"));
+    assert.ok(section.includes("Salary Spend by Department"));
+    assert.ok(section.includes("User-defined join"));
+    assert.ok(section.includes("Verified FK"));
+    assert.ok(section.includes("Preferred chart: bar"));
+    assert.ok(section.includes("Preferred chart: table"));
+    assert.ok(section.includes("#executive".replace("#", "")));
+
+    const merged = buildDashboardPromptFromIntent(
+      hrUnderstanding,
+      DashboardIntentConfigSchema.parse({ ...legacy, ...focus })
+    );
+    assert.ok(merged.includes("DATA FOCUS & TABLE COMBINATIONS"));
   });
 });
