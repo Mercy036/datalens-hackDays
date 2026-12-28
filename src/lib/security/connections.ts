@@ -45,8 +45,16 @@ export type ResolvedConnection = {
   workspaceId: string | null;
   workspaceRole: WorkspaceRole | null;
   hasCustomNeo4j: boolean;
+  needsReconnect?: boolean;
   isDemo: boolean;
 };
+
+function inferDialectFromProvider(provider: string | null | undefined): DbDialect {
+  const lower = (provider || "").toLowerCase();
+  if (lower.includes("mysql") || lower.includes("maria")) return "mysql";
+  if (lower.includes("snow")) return "snowflake";
+  return "postgres";
+}
 
 export async function getCurrentSessionUserId(): Promise<string | null> {
   let reqHeaders: Headers;
@@ -188,8 +196,12 @@ export async function resolveAuthorizedConnection(
   }
 
   const sessionUserId = await getCurrentSessionUserId();
-  if (!sessionUserId) return null;
+  if (!sessionUserId) {
+    console.warn(`[Auth] resolveAuthorizedConnection(${connectionId}) denied: no active session.`);
+    return null;
+  }
   if (explicitUserId && sessionUserId !== explicitUserId) {
+    console.warn(`[Auth] resolveAuthorizedConnection(${connectionId}) denied: session user mismatch.`);
     return null;
   }
 
@@ -199,7 +211,10 @@ export async function resolveAuthorizedConnection(
     .where(eq(connections.id, connectionId))
     .limit(1);
 
-  if (!conn) return null;
+  if (!conn) {
+    console.warn(`[Auth] resolveAuthorizedConnection(${connectionId}) denied: connection not found.`);
+    return null;
+  }
 
   let membership: { workspaceId: string; userId: string; role: string } | null = null;
   if (conn.workspaceId && conn.userId !== sessionUserId) {
@@ -227,32 +242,46 @@ export async function resolveAuthorizedConnection(
     membership,
   });
 
-  if (!decision.allowed) return null;
+  if (!decision.allowed) {
+    console.warn(`[Auth] resolveAuthorizedConnection(${connectionId}) denied: ${decision.reason}`);
+    return null;
+  }
 
   let uri: string;
+  let needsReconnect = false;
   try {
     uri = decryptCredential(conn.tableUri);
   } catch {
     if (conn.environment === "schema_only" || conn.environment === "bridge") {
       uri = `${conn.environment}://stored`;
     } else {
-      console.warn(`[Security] Failed to decrypt credentials for connection ${conn.id}; skipping.`);
-      return null;
+      needsReconnect = true;
+      uri = "needs-reconnect://stored";
+      console.warn(
+        `[Security] Failed to decrypt credentials for connection ${conn.id}; allowing metadata-only access until reconnected.`
+      );
     }
   }
-  const dialect = detectDialect(uri) ?? "postgres";
+  const dialect = needsReconnect
+    ? inferDialectFromProvider(conn.provider)
+    : detectDialect(uri) ?? inferDialectFromProvider(conn.provider);
 
   return {
     id: conn.id,
     name: conn.name,
     provider: conn.provider,
-    environment: classifyConnectionEnvironment(uri),
+    environment: needsReconnect
+      ? conn.environment === "local"
+        ? "local"
+        : "cloud"
+      : classifyConnectionEnvironment(uri),
     dialect,
     uri,
     userId: conn.userId,
     workspaceId: conn.workspaceId ?? null,
     workspaceRole: decision.role,
     hasCustomNeo4j: Boolean(conn.neo4jUri),
+    needsReconnect,
     isDemo: false,
   };
 }

@@ -172,13 +172,16 @@ export async function executeVisualQueryAction(
     }
 
     if (
+      resolved.needsReconnect ||
+      resolved.uri.startsWith("needs-reconnect://") ||
       resolved.uri.startsWith("schema-upload://") ||
       resolved.uri.startsWith("local-bridge://")
     ) {
       return {
         success: false,
-        error:
-          "This connection is schema-only (no live database tunnel). Copy the generated SQL and run it directly in your local SQL client.",
+        error: resolved.needsReconnect
+          ? "This connection was encrypted with a different key. Reconnect it in Settings or /connect to run live SQL."
+          : "This connection is schema-only (no live database tunnel). Copy the generated SQL and run it directly in your local SQL client.",
       };
     }
 

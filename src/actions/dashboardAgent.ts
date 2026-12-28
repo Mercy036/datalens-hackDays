@@ -352,6 +352,13 @@ export async function executeDashboardWidgetsBatchAction(
     if (!resolved) {
       return { success: false, results, error: "Unauthorized or connection not found." };
     }
+    if (resolved.needsReconnect) {
+      return {
+        success: false,
+        results,
+        error: "This connection was encrypted with a different key. Reconnect it to load live widget data.",
+      };
+    }
 
     const ttlSeconds = options.ttlSeconds ?? 180;
 
@@ -543,6 +550,13 @@ export async function executeWidgetQueryAction(
     if (!resolved) {
       return { success: false, rows: [], error: "Unauthorized or connection not found." };
     }
+    if (resolved.needsReconnect) {
+      return {
+        success: false,
+        rows: [],
+        error: "This connection was encrypted with a different key. Reconnect it to load live widget data.",
+      };
+    }
 
     const filtered = applyWidgetFilters(widget.sql, widget, filterValues, resolved.dialect);
     const validation = validateReadOnlySql(filtered.sql, resolved.dialect);
@@ -641,8 +655,10 @@ export async function executeInlineChatSqlAction(
       return { success: false, rows: [], error: "Unauthorized or insufficient role to execute SQL." };
     }
 
-    // Schema-only uploads / bridge metadata syncs have no live reachable DB URI
+    // Schema-only uploads / bridge metadata syncs / key-mismatched connections have no live reachable DB URI
     if (
+      resolved.needsReconnect ||
+      resolved.uri.startsWith("needs-reconnect://") ||
       resolved.uri.startsWith("schema-upload://") ||
       resolved.uri.startsWith("local-bridge://")
     ) {

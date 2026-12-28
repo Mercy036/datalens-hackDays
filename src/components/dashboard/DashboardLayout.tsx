@@ -600,6 +600,19 @@ const DashboardLayout = ({
                 : "max-w-[1680px] p-4 sm:p-6 lg:px-7 lg:py-6"
             )}
           >
+            {activeConnection?.needsReconnect && pathname !== "/dashboard" && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+                <span>
+                  <strong>{activeConnection.name}</strong> was encrypted with a different key — metadata pages remain available, but reconnect it once to restore live SQL queries.
+                </span>
+                <Link
+                  href="/connect"
+                  className="inline-flex h-7 items-center rounded-lg border border-amber-500/40 px-2.5 text-xs font-medium hover:bg-amber-500/15 transition-colors"
+                >
+                  Reconnect
+                </Link>
+              </div>
+            )}
             {children}
           </div>
         </main>

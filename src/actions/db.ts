@@ -32,7 +32,8 @@ import {
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import { assertNoRowLevelData } from "@/src/lib/intelligence/ai";
-import { scanDatabase } from "@/src/lib/intelligence/scanner";
+import { scanDatabase, snapshotToLegacyMetadata } from "@/src/lib/intelligence/scanner";
+import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
 import {
   assertAllowedDirectConnectionHost,
   classifyConnectionEnvironment,
@@ -78,10 +79,32 @@ async function recordAuditLog(entry: {
 
 // --- Safe connectionId-scoped Server Actions (never expose URIs to clients) ---
 
+const RECONNECT_REQUIRED_MSG =
+  "This connection's credentials were encrypted with a different key. Reconnect it in /connect or Settings to run live queries.";
+
+function isNonLiveConnection(resolved: { uri: string; needsReconnect?: boolean }): boolean {
+  return (
+    Boolean(resolved.needsReconnect) ||
+    resolved.uri.startsWith("needs-reconnect://") ||
+    resolved.uri.startsWith("schema-upload://") ||
+    resolved.uri.startsWith("local-bridge://")
+  );
+}
+
 export async function getConnectionMetadataAction(connectionId: string) {
   const resolved = await resolveAuthorizedConnection(connectionId);
   if (!resolved) {
     return { success: false as const, error: "Unauthorized or connection not found." };
+  }
+  if (isNonLiveConnection(resolved)) {
+    const snap = await loadStoredSnapshot(resolved.id);
+    if (snap) {
+      const { schema, counts } = snapshotToLegacyMetadata(snap);
+      return { success: true as const, data: { schema, counts, snapshot: snap } };
+    }
+    if (resolved.needsReconnect) {
+      return { success: false as const, error: RECONNECT_REQUIRED_MSG };
+    }
   }
   return getDatabaseMetadata(resolved.uri);
 }
@@ -90,6 +113,16 @@ export async function getConnectionRelationsAction(connectionId: string) {
   const resolved = await resolveAuthorizedConnection(connectionId);
   if (!resolved) {
     return { success: false as const, error: "Unauthorized or connection not found." };
+  }
+  if (isNonLiveConnection(resolved)) {
+    const snap = await loadStoredSnapshot(resolved.id);
+    if (snap) {
+      const { schema, relations } = snapshotToLegacyMetadata(snap);
+      return { success: true as const, data: { schema, relations, snapshot: snap } };
+    }
+    if (resolved.needsReconnect) {
+      return { success: false as const, error: RECONNECT_REQUIRED_MSG };
+    }
   }
   return getDatabaseRelations(resolved.uri);
 }
@@ -101,6 +134,9 @@ export async function getConnectionTableDetailsAction(
   const resolved = await resolveAuthorizedConnection(connectionId);
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
+  }
+  if (resolved.needsReconnect) {
+    return { success: false, error: RECONNECT_REQUIRED_MSG };
   }
   return getSingleTableDetails(resolved.uri, tableName);
 }
@@ -115,6 +151,9 @@ export async function getConnectionTableRowsAction(
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
   }
+  if (resolved.needsReconnect) {
+    return { success: false, error: RECONNECT_REQUIRED_MSG };
+  }
   return getTableRows(resolved.uri, tableName, page, pageSize);
 }
 
@@ -126,6 +165,9 @@ export async function getConnectionTableQualityAction(
   const resolved = await resolveAuthorizedConnection(connectionId);
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
+  }
+  if (resolved.needsReconnect) {
+    return { success: false, error: RECONNECT_REQUIRED_MSG };
   }
   return getTableQuality(resolved.uri, tableName, columns);
 }
@@ -432,6 +474,9 @@ export async function runCustomQuery(
     if (!resolved) {
       return { success: false, error: "Unauthorized or insufficient role to execute SQL." };
     }
+    if (resolved.needsReconnect) {
+      return { success: false, error: RECONNECT_REQUIRED_MSG };
+    }
 
     // Server-side SQL safety validation (read-only + single-statement + forbidden functions)
     const validation = validateReadOnlySql(sqlText, resolved.dialect);
@@ -606,6 +651,9 @@ export async function inspectConnectionSchema(
     if (!resolved) {
       return { success: false, error: "Unauthorized or insufficient role to execute SQL." };
     }
+    if (resolved.needsReconnect) {
+      return { success: false, error: RECONNECT_REQUIRED_MSG };
+    }
 
     const scanResult = await scanDatabase(resolved.id, resolved.uri, {
       includePolymorphic: false,
@@ -681,6 +729,7 @@ export async function getSampleRowsAction(
   if (!isDemo && !authUserId) return { success: false, error: "Unauthorized or connection not found." };
   const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
   if (!resolved) return { success: false, error: "Unauthorized or connection not found." };
+  if (resolved.needsReconnect) return { success: false, error: RECONNECT_REQUIRED_MSG };
 
   if (resolved.dialect === "postgres") {
     const postgres = await getPostgres();
