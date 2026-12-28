@@ -1,35 +1,157 @@
 "use client";
 
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
 import {
   addDocCommentAction,
-  addWorkspaceMemberAction,
   getWorkspaceCollaborationAction,
-  removeWorkspaceMemberAction,
   toggleDocCommentResolvedAction,
-  updateWorkspaceMemberRoleAction,
 } from "@/src/actions/enterprise";
 import {
   assignMemberToStageAction,
   getRbacConfigAction,
   regenerateJoinSecretAction,
+  removeRbacMemberAction,
   saveRbacStagesAction,
+  type ConnectionRoleDTO,
   type RbacStageInput,
 } from "@/src/actions/rbac";
-import {
-  ASSIGNABLE_WORKSPACE_ROLES,
-  DEFAULT_RBAC_STAGES,
-  type WorkspaceRole,
-} from "@/src/lib/security/rbac";
+import { DEFAULT_RBAC_STAGES } from "@/src/lib/security/rbac";
 import { RbacStageBuilder } from "@/src/components/dashboard/RbacStageBuilder";
 import { authClient } from "@/src/components/landing/auth";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
-import { Check, Copy, KeyRound, Loader2, MessageSquare, RefreshCw, Save, Shield, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { InfoTip } from "@/src/components/ui/info-tip";
 import { cn } from "@/src/lib/utils";
 import { toast } from "sonner";
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  Copy,
+  Crown,
+  KeyRound,
+  Layers,
+  Loader2,
+  Lock,
+  MessageSquare,
+  RefreshCw,
+  Save,
+  Send,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+} from "lucide-react";
+
+type TeamTab = "all_members" | "rbac" | "comments" | "audit";
+
+function getInitials(name?: string | null, email?: string | null): string {
+  const src = (name || email || "U").trim();
+  const parts = src.split(/[\s@._-]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return src.slice(0, 2).toUpperCase();
+}
+
+function StageDesignationDropdown({
+  stages,
+  valueRoleId,
+  currentLabel,
+  disabled,
+  onSelect,
+}: {
+  stages: ConnectionRoleDTO[];
+  valueRoleId: string | null;
+  currentLabel: string;
+  disabled?: boolean;
+  onSelect: (stageId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const activeStage = stages.find((s) => s.id === valueRoleId) ?? stages.find((s) => s.name === currentLabel);
+  const displayLabel = activeStage?.name ?? currentLabel ?? "Select Stage";
+
+  if (stages.length === 0) {
+    return (
+      <span className="inline-flex h-8 items-center rounded-lg border border-border/70 bg-secondary/40 px-2.5 text-xs text-muted-foreground">
+        Save RBAC stages first
+      </span>
+    );
+  }
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+        className={cn(
+          "inline-flex items-center justify-between gap-2 h-8 min-w-[148px] px-3 rounded-lg border text-xs font-medium transition-all",
+          "border-border/80 bg-background hover:bg-secondary/60 text-foreground shadow-xs",
+          open && "border-primary/50 ring-2 ring-primary/15",
+          disabled && "opacity-60 cursor-not-allowed"
+        )}
+      >
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+          <span className="truncate">{displayLabel}</span>
+        </span>
+        <ChevronDown className={cn("w-3.5 h-3.5 text-muted-foreground transition-transform shrink-0", open && "rotate-180")} />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 mt-1.5 w-56 rounded-xl border border-border bg-popover p-1 shadow-xl z-50 animate-in fade-in-0 zoom-in-95 duration-100">
+          <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground border-b border-border/50 mb-1">
+            Assign Designation
+          </div>
+          {stages.map((st) => {
+            const isSelected = st.id === activeStage?.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  if (st.id !== valueRoleId) {
+                    onSelect(st.id);
+                  }
+                }}
+                className={cn(
+                  "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors",
+                  isSelected
+                    ? "bg-primary/12 text-foreground font-semibold"
+                    : "text-foreground/90 hover:bg-secondary/70"
+                )}
+              >
+                <div className="min-w-0">
+                  <p className="truncate">{st.name}</p>
+                  <p className="text-[10px] text-muted-foreground">
+                    {st.allowedFeatures.length} sidebar feature{st.allowedFeatures.length !== 1 ? "s" : ""}
+                  </p>
+                </div>
+                {isSelected && <Check className="w-3.5 h-3.5 text-primary shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function TeamCollaborationPage({
   params,
@@ -40,24 +162,33 @@ export default function TeamCollaborationPage({
   const decodedId = decodeURIComponent(connectionId);
   const { data: session } = authClient.useSession();
 
-  const [tab, setTab] = useState<"members" | "comments" | "audit">("members");
+  const [tab, setTab] = useState<TeamTab>("comments");
+  const hasInitializedTab = useRef(false);
   const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<Awaited<ReturnType<typeof getWorkspaceCollaborationAction>>["data"]>(undefined);
-  const [rbacConfig, setRbacConfig] = useState<Awaited<ReturnType<typeof getRbacConfigAction>>["data"]>(undefined);
+  const [data, setData] = useState<
+    Awaited<ReturnType<typeof getWorkspaceCollaborationAction>>["data"]
+  >(undefined);
+  const [rbacConfig, setRbacConfig] = useState<
+    Awaited<ReturnType<typeof getRbacConfigAction>>["data"]
+  >(undefined);
+
   const [rbacEnabled, setRbacEnabled] = useState(false);
   const [rbacStages, setRbacStages] = useState<RbacStageInput[]>(() =>
     DEFAULT_RBAC_STAGES.map((s) => ({ ...s, emails: [] }))
   );
   const [savingRbac, setSavingRbac] = useState(false);
   const [regeneratingSecret, setRegeneratingSecret] = useState(false);
-  const [inviteStageId, setInviteStageId] = useState("");
+  const [secretCopied, setSecretCopied] = useState(false);
 
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<WorkspaceRole>("analyst");
+  const [inviteStageId, setInviteStageId] = useState("");
+  const [addingMember, setAddingMember] = useState(false);
 
   const [commentTable, setCommentTable] = useState("");
   const [commentCol, setCommentCol] = useState("");
   const [commentBody, setCommentBody] = useState("");
+  const [postingComment, setPostingComment] = useState(false);
+  const [discussionFilter, setDiscussionFilter] = useState<"all" | "open" | "resolved">("all");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,6 +201,14 @@ export default function TeamCollaborationPage({
       const cfg = rbacRes.data;
       setRbacConfig(cfg);
       setRbacEnabled(cfg.rbacEnabled);
+
+      if (!hasInitializedTab.current) {
+        hasInitializedTab.current = true;
+        setTab(cfg.isOwner ? "all_members" : "comments");
+      } else if (!cfg.isOwner && (tab === "all_members" || tab === "rbac")) {
+        setTab("comments");
+      }
+
       if (cfg.stages.length > 0) {
         const mapped: RbacStageInput[] = cfg.stages.map((st) => ({
           id: st.id,
@@ -80,29 +219,43 @@ export default function TeamCollaborationPage({
             .map((m) => m.email),
         }));
         setRbacStages(mapped);
-        setInviteStageId((prev) => prev || cfg.stages[0].id);
+        setInviteStageId((prev) =>
+          prev && cfg.stages.some((s) => s.id === prev) ? prev : cfg.stages[0].id
+        );
       } else {
         setRbacStages(DEFAULT_RBAC_STAGES.map((s) => ({ ...s, emails: [] })));
         setInviteStageId("");
       }
     }
     setLoading(false);
+  }, [decodedId, tab]);
+
+  useEffect(() => {
+    hasInitializedTab.current = false;
   }, [decodedId]);
 
   useEffect(() => {
     load();
-  }, [load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decodedId]);
+
+  const isOwner = Boolean(rbacConfig?.isOwner);
 
   const handleSaveRbac = async () => {
     setSavingRbac(true);
     const res = await saveRbacStagesAction(decodedId, rbacEnabled, rbacStages);
     setSavingRbac(false);
     if (!res.success) {
-      toast.error(res.error || "Failed to save RBAC configuration.");
+      toast.error(res.error || "Failed to save RBAC settings.");
       return;
     }
-    toast.success(rbacEnabled ? "RBAC stages & Secret Key saved." : "RBAC disabled for this connection.");
-    load();
+    window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+    toast.success(
+      rbacEnabled
+        ? "RBAC stages & permissions saved. Member access updated immediately."
+        : "RBAC disabled for this connection."
+    );
+    await load();
   };
 
   const handleRegenerateSecret = async () => {
@@ -114,34 +267,32 @@ export default function TeamCollaborationPage({
       return;
     }
     toast.success("New Connection Secret Key generated.");
-    load();
+    await load();
   };
 
-  const handleInvite = async (e: React.FormEvent) => {
+  const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (rbacConfig?.rbacEnabled && rbacConfig.stages.length > 0 && inviteStageId) {
-      const res = await assignMemberToStageAction(decodedId, inviteEmail, inviteStageId);
-      if (!res.success) {
-        toast.error(res.error || "Failed to assign member to stage.");
-        return;
-      }
-      setInviteEmail("");
-      toast.success("Member assigned to RBAC stage.");
-      load();
+    if (!isOwner) return;
+    if (!inviteStageId) {
+      toast.error("Please enable and save RBAC stages first so members have a stage designation.");
       return;
     }
-    const res = await addWorkspaceMemberAction(decodedId, inviteEmail, inviteRole);
+    setAddingMember(true);
+    const res = await assignMemberToStageAction(decodedId, inviteEmail, inviteStageId);
+    setAddingMember(false);
     if (!res.success) {
       toast.error(res.error || "Failed to add member.");
       return;
     }
     setInviteEmail("");
-    toast.success("Workspace member added.");
-    load();
+    window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+    toast.success("Member added with selected stage designation.");
+    await load();
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPostingComment(true);
     const res = await addDocCommentAction({
       connectionId: decodedId,
       targetTable: commentTable,
@@ -149,344 +300,593 @@ export default function TeamCollaborationPage({
       authorEmail: session?.user?.email || "team@datalens.local",
       body: commentBody,
     });
+    setPostingComment(false);
     if (!res.success) {
       toast.error(res.error || "Could not post comment.");
       return;
     }
     setCommentBody("");
-    toast.success("Comment added.");
-    load();
+    toast.success("Discussion message posted.");
+    await load();
   };
 
-  const canManageTeam = Boolean(data?.canManageTeam);
+  const totalTeamCount = (rbacConfig?.owner ? 1 : 0) + (rbacConfig?.members.length ?? 0);
+
+  const visibleTabs = useMemo(() => {
+    const items: Array<{ id: TeamTab; label: string; count: number; icon: typeof Users }> = [];
+    if (isOwner) {
+      items.push(
+        {
+          id: "all_members",
+          label: "All Team Members",
+          count: totalTeamCount,
+          icon: Users,
+        },
+        {
+          id: "rbac",
+          label: "RBAC & Stages",
+          count: rbacConfig?.stages.length ?? 0,
+          icon: ShieldCheck,
+        }
+      );
+    }
+    items.push(
+      {
+        id: "comments",
+        label: "Doc Discussions",
+        count: data?.comments.length ?? 0,
+        icon: MessageSquare,
+      },
+      {
+        id: "audit",
+        label: "Audit Log",
+        count: data?.audits.length ?? 0,
+        icon: Activity,
+      }
+    );
+    return items;
+  }, [isOwner, totalTeamCount, rbacConfig?.stages.length, data?.comments.length, data?.audits.length]);
+
+  const filteredComments = useMemo(() => {
+    const list = data?.comments ?? [];
+    if (discussionFilter === "open") return list.filter((c) => !c.resolved);
+    if (discussionFilter === "resolved") return list.filter((c) => c.resolved);
+    return list;
+  }, [data?.comments, discussionFilter]);
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-2xl font-semibold tracking-tight">Team &amp; Governance</h1>
-            <InfoTip label="Manage workspace role-based access (RBAC), schema discussion threads, and credential-redacted audit trails." />
+      <div className="max-w-5xl space-y-6">
+        {/* Elevated Workspace Team Header */}
+        <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-card via-card/90 to-primary/[0.04] p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-2xl font-semibold tracking-tight">Team &amp; Governance</h1>
+                <InfoTip label="Collaborate via schema Doc Discussions. Connection owners manage team members, stage designations, Secret Keys, and sidebar RBAC permissions." />
+                {isOwner ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Crown className="w-3 h-3" /> Owner Access
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-semibold text-primary capitalize">
+                    <Shield className="w-3 h-3" /> {data?.currentUserRole || "Member"}
+                  </span>
+                )}
+              </div>
+              <p className="text-sm text-muted-foreground mt-1">
+                {isOwner
+                  ? "Manage all team members, custom stage designations, Secret Key sharing, and schema discussions."
+                  : "Collaborate in Doc Discussions and inspect activity history for this connection."}
+              </p>
+            </div>
+
             {data?.workspaceName && (
-              <span className="inline-flex items-center rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                {data.workspaceName} · Your role: <span className="capitalize ml-1 text-foreground">{data.currentUserRole}</span>
-              </span>
+              <div className="rounded-xl border border-border/60 bg-background/70 px-3 py-2 text-right">
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Workspace</p>
+                <p className="text-xs font-semibold text-foreground">{data.workspaceName}</p>
+              </div>
             )}
           </div>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Role-based access permissions, collaborative table/column comments, and credential-scrubbed audit history.
-          </p>
+
+          {/* Summary Stat Pills */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+            {[
+              {
+                label: isOwner ? "Team Members" : "Your Designation",
+                value: isOwner ? totalTeamCount : (data?.currentUserRole || "Member"),
+                icon: Users,
+              },
+              {
+                label: "RBAC Status",
+                value: rbacConfig?.rbacEnabled ? `${rbacConfig.stages.length} Stages` : "Standard",
+                icon: ShieldCheck,
+              },
+              {
+                label: "Doc Discussions",
+                value: data?.comments.length ?? 0,
+                icon: MessageSquare,
+              },
+              {
+                label: "Audit Events",
+                value: data?.audits.length ?? 0,
+                icon: Activity,
+              },
+            ].map((stat) => {
+              const Icon = stat.icon;
+              return (
+                <div
+                  key={stat.label}
+                  className="rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5 flex items-center gap-3"
+                >
+                  <div className="p-2 rounded-lg bg-primary/10 text-primary shrink-0">
+                    <Icon className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-wider text-muted-foreground truncate">
+                      {stat.label}
+                    </p>
+                    <p className="text-sm font-semibold capitalize truncate">{stat.value}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 border-b border-border/60 pb-2.5">
-          {(
-            [
-              ["members", "Members & Roles", data?.members.length ?? 0],
-              ["comments", "Doc Discussions", data?.comments.length ?? 0],
-              ["audit", "Audit Log", data?.audits.length ?? 0],
-            ] as const
-          ).map(([id, label, count]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={cn(
-                "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
-                tab === id ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-secondary/40"
-              )}
-            >
-              {label}
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-background/80 tabular-nums">{count}</span>
-            </button>
-          ))}
+        {/* Navigation Tabs */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 pb-2.5">
+          {visibleTabs.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-all",
+                  active
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                )}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+                <span
+                  className={cn(
+                    "text-[10px] px-1.5 py-0.5 rounded-md tabular-nums",
+                    active ? "bg-primary-foreground/20 text-primary-foreground" : "bg-secondary text-muted-foreground"
+                  )}
+                >
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {loading ? (
-          <div className="py-20 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
-        ) : tab === "members" ? (
+          <div className="py-20 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+            <Loader2 className="w-5 h-5 animate-spin text-primary" />
+            <span>Loading team workspace…</span>
+          </div>
+        ) : tab === "all_members" && isOwner ? (
           <div className="space-y-5">
-            {(rbacConfig?.isOwner || canManageTeam) && (
-              <div className="rounded-xl border border-border/70 bg-card/70 p-4 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-primary" />
-                      Stage-Based Access Control (RBAC) &amp; Secret Key
-                    </h2>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      Define custom member stages, toggle which sidebar features each stage sees, and manage the Secret Key teammates use to join.
-                    </p>
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rbacEnabled}
-                      onChange={(e) => setRbacEnabled(e.target.checked)}
-                    />
-                    Enable RBAC
-                  </label>
+            {/* Quick Secret Key Strip */}
+            {rbacConfig?.rbacEnabled && rbacConfig.joinSecret && (
+              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/[0.06] p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                    Shareable Secret Key for Team Members
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Members use this key under <strong>Join Existing Connection</strong> to unlock their assigned stage.
+                  </p>
                 </div>
-
-                {rbacEnabled && rbacConfig?.joinSecret && (
-                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                        <KeyRound className="w-3.5 h-3.5" /> Connection Secret Key
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-[11px] gap-1"
-                          onClick={() => {
-                            if (rbacConfig.joinSecret) {
-                              navigator.clipboard.writeText(rbacConfig.joinSecret);
-                              toast.success("Secret Key copied.");
-                            }
-                          }}
-                        >
-                          <Copy className="w-3 h-3" /> Copy
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-[11px] gap-1"
-                          disabled={regeneratingSecret}
-                          onClick={handleRegenerateSecret}
-                        >
-                          <RefreshCw className={cn("w-3 h-3", regeneratingSecret && "animate-spin")} />
-                          Rotate Key
-                        </Button>
-                      </div>
-                    </div>
-                    <code className="block w-full rounded border border-emerald-500/20 bg-background px-2.5 py-1.5 text-xs font-mono break-all select-all">
-                      {rbacConfig.joinSecret}
-                    </code>
-                  </div>
-                )}
-
-                {rbacEnabled && (
-                  <RbacStageBuilder
-                    stages={rbacStages}
-                    onChange={setRbacStages}
-                    disabled={savingRbac}
-                  />
-                )}
-
-                <div className="flex justify-end">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <code className="rounded-lg border border-emerald-500/25 bg-background px-3 py-1.5 text-xs font-mono select-all">
+                    {rbacConfig.joinSecret}
+                  </code>
                   <Button
                     type="button"
                     size="sm"
-                    onClick={handleSaveRbac}
-                    disabled={savingRbac}
-                    className="h-8 gap-1.5 rounded-lg"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={() => {
+                      navigator.clipboard.writeText(rbacConfig.joinSecret!);
+                      setSecretCopied(true);
+                      toast.success("Secret Key copied.");
+                      setTimeout(() => setSecretCopied(false), 1800);
+                    }}
                   >
-                    {savingRbac ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Save className="w-3.5 h-3.5" />
-                    )}
-                    Save RBAC Settings
+                    <Copy className="w-3.5 h-3.5" />
+                    {secretCopied ? "Copied" : "Copy"}
                   </Button>
                 </div>
               </div>
             )}
 
-            {canManageTeam ? (
-              <form onSubmit={handleInvite} className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col sm:flex-row gap-2">
-                <Input
-                  type="email"
-                  required
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="teammate@company.com"
-                  className="h-9 text-xs flex-1"
+            {/* Owner-Only Add Member Bar (strictly shows custom owner stages ONLY) */}
+            <form
+              onSubmit={handleAddMember}
+              className="rounded-2xl border border-border/70 bg-card/70 p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+            >
+              <Input
+                type="email"
+                required
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="Add teammate email (e.g. alex@company.com)"
+                className="h-9 text-xs flex-1"
+              />
+              {rbacConfig?.stages && rbacConfig.stages.length > 0 ? (
+                <StageDesignationDropdown
+                  stages={rbacConfig.stages}
+                  valueRoleId={inviteStageId}
+                  currentLabel={
+                    rbacConfig.stages.find((s) => s.id === inviteStageId)?.name ??
+                    rbacConfig.stages[0].name
+                  }
+                  disabled={addingMember}
+                  onSelect={(nextId) => setInviteStageId(nextId)}
                 />
-                {rbacConfig?.rbacEnabled && rbacConfig.stages.length > 0 ? (
-                  <select
-                    value={inviteStageId}
-                    onChange={(e) => setInviteStageId(e.target.value)}
-                    className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs"
-                  >
-                    {rbacConfig.stages.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <select
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
-                    className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs capitalize"
-                  >
-                    {ASSIGNABLE_WORKSPACE_ROLES.map((r) => (
-                      <option key={r} value={r}>{r}</option>
-                    ))}
-                  </select>
-                )}
-                <Button type="submit" size="sm" className="h-9 gap-1.5 rounded-lg shrink-0">
-                  <UserPlus className="w-3.5 h-3.5" /> Add Member
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 text-xs gap-1.5"
+                  onClick={() => setTab("rbac")}
+                >
+                  <Layers className="w-3.5 h-3.5 text-primary" />
+                  Configure RBAC Stages First
                 </Button>
-              </form>
-            ) : (
-              <div className="rounded-xl border border-border/70 bg-secondary/30 px-4 py-3 text-xs text-muted-foreground">
-                Only workspace <span className="text-foreground font-medium">owners</span> and <span className="text-foreground font-medium">admins</span> can invite, update, or remove members.
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                disabled={addingMember || !rbacConfig?.stages?.length}
+                className="h-9 gap-1.5 rounded-lg shrink-0 px-4"
+              >
+                {addingMember ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <UserPlus className="w-3.5 h-3.5" />
+                )}
+                Add Member
+              </Button>
+            </form>
+
+            {/* All Team Members Roster (Owner + Invited/Joined Members with Designations) */}
+            <div className="rounded-2xl border border-border/70 bg-card/70 divide-y divide-border/50 overflow-visible">
+              {/* Connection Owner Row */}
+              {rbacConfig?.owner && (
+                <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-primary/[0.03] rounded-t-2xl">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center justify-center text-xs font-bold shrink-0">
+                      {getInitials(rbacConfig.owner.name, rbacConfig.owner.email)}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold flex items-center gap-1.5 truncate">
+                        <span>{rbacConfig.owner.name || rbacConfig.owner.email}</span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <Crown className="w-2.5 h-2.5" /> Owner
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-muted-foreground truncate">
+                        {rbacConfig.owner.email}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border/60 bg-background/80 text-[11px] font-medium text-muted-foreground">
+                    Full Administrative Access
+                  </span>
+                </div>
+              )}
+
+              {(rbacConfig?.members ?? []).length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <Users className="w-7 h-7 text-muted-foreground/50 mx-auto" />
+                  <p className="text-xs text-muted-foreground">
+                    No team members added yet. Add member emails above or under{" "}
+                    <button
+                      type="button"
+                      onClick={() => setTab("rbac")}
+                      className="text-primary font-medium hover:underline"
+                    >
+                      RBAC &amp; Stages
+                    </button>
+                    .
+                  </p>
+                </div>
+              ) : (
+                rbacConfig!.members.map((m) => (
+                  <div
+                    key={m.id}
+                    className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-muted/20 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-full bg-primary/10 text-primary border border-primary/20 flex items-center justify-center text-xs font-bold shrink-0">
+                        {getInitials(m.name, m.email)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                          <span className="truncate">{m.name || m.email}</span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-primary/12 text-primary text-[10px] font-semibold">
+                            {m.roleName}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium",
+                              m.joined
+                                ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                : "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                            )}
+                          >
+                            {m.joined ? (
+                              <>
+                                <UserCheck className="w-2.5 h-2.5" /> Active
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-2.5 h-2.5" /> Awaiting Secret Key
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                          {m.email} · Added {new Date(m.createdAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StageDesignationDropdown
+                        stages={rbacConfig?.stages ?? []}
+                        valueRoleId={m.roleId}
+                        currentLabel={m.roleName}
+                        onSelect={async (nextRoleId) => {
+                          const res = await assignMemberToStageAction(decodedId, m.email, nextRoleId);
+                          if (!res.success) {
+                            toast.error(res.error || "Failed to update member designation.");
+                            return;
+                          }
+                          window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+                          toast.success("Member designation updated.");
+                          await load();
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        title="Remove member"
+                        onClick={async () => {
+                          const res = await removeRbacMemberAction(decodedId, m.id);
+                          if (!res.success) {
+                            toast.error(res.error || "Failed to remove member.");
+                            return;
+                          }
+                          window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+                          toast.success("Member removed.");
+                          await load();
+                        }}
+                        className="p-2 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        ) : tab === "rbac" && isOwner ? (
+          <div className="rounded-2xl border border-border/70 bg-card/70 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-primary" />
+                  Stage-Based Role-Based Access Control (RBAC)
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5 max-w-2xl">
+                  Define custom member stages (e.g. Member, Manager, Admin), select which sidebar features each stage sees, and add member emails. Updates apply live without breaking joined member connections.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background text-xs font-semibold cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={rbacEnabled}
+                  onChange={(e) => setRbacEnabled(e.target.checked)}
+                />
+                Enable RBAC
+              </label>
+            </div>
+
+            {rbacEnabled && rbacConfig?.joinSecret && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" /> Connection Secret Key
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px] gap-1"
+                      onClick={() => {
+                        if (rbacConfig.joinSecret) {
+                          navigator.clipboard.writeText(rbacConfig.joinSecret);
+                          toast.success("Secret Key copied.");
+                        }
+                      }}
+                    >
+                      <Copy className="w-3 h-3" /> Copy Key
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-[11px] gap-1"
+                      disabled={regeneratingSecret}
+                      onClick={handleRegenerateSecret}
+                    >
+                      <RefreshCw className={cn("w-3 h-3", regeneratingSecret && "animate-spin")} />
+                      Rotate Key
+                    </Button>
+                  </div>
+                </div>
+                <code className="block w-full rounded-lg border border-emerald-500/20 bg-background px-3 py-2 text-xs font-mono break-all select-all">
+                  {rbacConfig.joinSecret}
+                </code>
               </div>
             )}
 
-            <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
-              {(data?.members ?? []).length === 0 ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">No workspace members found yet.</p>
-              ) : (
-                data!.members.map((m) => {
-                  const rbacMember = rbacConfig?.members.find(
-                    (rm) => rm.email.toLowerCase() === m.email.toLowerCase()
-                  );
-                  return (
-                    <div key={m.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div>
-                        <p className="font-medium flex flex-wrap items-center gap-1.5">
-                          <Shield className="w-3.5 h-3.5 text-muted-foreground" />
-                          {m.name ? `${m.name} ` : ""}
-                          <span className={m.name ? "text-muted-foreground font-normal" : ""}>{m.email}</span>
-                          {m.isOwner && (
-                            <span className="ml-1 inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                              Owner
-                            </span>
-                          )}
-                          {rbacMember?.roleName && (
-                            <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[10px] font-semibold">
-                              {rbacMember.roleName}
-                            </span>
-                          )}
-                          {rbacMember && (
-                            <span
-                              className={cn(
-                                "px-1.5 py-0.5 rounded text-[10px]",
-                                rbacMember.joined
-                                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-muted text-muted-foreground"
-                              )}
-                            >
-                              {rbacMember.joined ? "Joined" : "Awaiting Secret Key"}
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-[10px] text-muted-foreground mt-0.5">
-                          Permissions: {m.permissions.join(", ")}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {m.isOwner || !canManageTeam ? (
-                          <span className="inline-flex h-8 items-center rounded-md border border-border/60 bg-secondary/40 px-2.5 text-xs capitalize text-muted-foreground">
-                            {m.role}
-                          </span>
-                        ) : (
-                          <>
-                            {rbacConfig?.rbacEnabled && rbacConfig.stages.length > 0 && rbacConfig.isOwner ? (
-                              <select
-                                value={rbacMember?.roleId ?? ""}
-                                onChange={async (e) => {
-                                  const nextRoleId = e.target.value;
-                                  if (!nextRoleId) return;
-                                  const res = await assignMemberToStageAction(decodedId, m.email, nextRoleId);
-                                  if (!res.success) {
-                                    toast.error(res.error || "Failed to update stage.");
-                                    return;
-                                  }
-                                  toast.success("Member stage updated.");
-                                  load();
-                                }}
-                                className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-                              >
-                                {!rbacMember?.roleId && <option value="">Select stage…</option>}
-                                {rbacConfig.stages.map((st) => (
-                                  <option key={st.id} value={st.id}>
-                                    {st.name}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <select
-                                value={m.role}
-                                onChange={async (e) => {
-                                  const res = await updateWorkspaceMemberRoleAction(decodedId, m.id, e.target.value as WorkspaceRole);
-                                  if (!res.success) {
-                                    toast.error(res.error || "Failed to update role.");
-                                    return;
-                                  }
-                                  toast.success("Role updated.");
-                                  load();
-                                }}
-                                className="h-8 rounded-md border border-border bg-background px-2 text-xs capitalize"
-                              >
-                                {ASSIGNABLE_WORKSPACE_ROLES.map((r) => (
-                                  <option key={r} value={r}>{r}</option>
-                                ))}
-                              </select>
-                            )}
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await removeWorkspaceMemberAction(decodedId, m.id);
-                                if (!res.success) {
-                                  toast.error(res.error || "Failed to remove member.");
-                                  return;
-                                }
-                                toast.success("Member removed.");
-                                load();
-                              }}
-                              className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+            {rbacEnabled && (
+              <RbacStageBuilder
+                stages={rbacStages}
+                onChange={setRbacStages}
+                disabled={savingRbac}
+              />
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/50">
+              <p className="text-[11px] text-muted-foreground">
+                Joined teammates automatically keep their active connection when permissions change.
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                onClick={handleSaveRbac}
+                disabled={savingRbac}
+                className="h-9 px-4 gap-1.5 rounded-lg"
+              >
+                {savingRbac ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                Save RBAC Settings
+              </Button>
             </div>
           </div>
         ) : tab === "comments" ? (
           <div className="space-y-4">
-            <form onSubmit={handleAddComment} className="rounded-xl border border-border/70 bg-card/60 p-4 space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Input required value={commentTable} onChange={(e) => setCommentTable(e.target.value)} placeholder="Table name (e.g. orders)" className="h-9 text-xs font-mono" />
-                <Input value={commentCol} onChange={(e) => setCommentCol(e.target.value)} placeholder="Optional column (e.g. status)" className="h-9 text-xs font-mono" />
+            <form
+              onSubmit={handleAddComment}
+              className="rounded-2xl border border-border/70 bg-card/70 p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-primary" />
+                  Start a Schema Discussion
+                </p>
+                <span className="text-[11px] text-muted-foreground">
+                  Posting as <span className="font-mono text-foreground">{session?.user?.email || "team"}</span>
+                </span>
               </div>
-              <textarea required value={commentBody} onChange={(e) => setCommentBody(e.target.value)} rows={2} placeholder="Add a documentation review note or question…" className="w-full rounded-lg border border-border bg-background p-2.5 text-xs" />
-              <Button type="submit" size="sm" className="h-8 gap-1.5 rounded-lg">
-                <MessageSquare className="w-3.5 h-3.5" /> Post Comment
-              </Button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  required
+                  value={commentTable}
+                  onChange={(e) => setCommentTable(e.target.value)}
+                  placeholder="Table name (e.g. orders)"
+                  className="h-9 text-xs font-mono"
+                />
+                <Input
+                  value={commentCol}
+                  onChange={(e) => setCommentCol(e.target.value)}
+                  placeholder="Optional column (e.g. status)"
+                  className="h-9 text-xs font-mono"
+                />
+              </div>
+              <textarea
+                required
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+                rows={2}
+                placeholder="Share a note, ask a question about a metric, or flag a data discrepancy…"
+                className="w-full rounded-xl border border-border bg-background p-3 text-xs outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary/50"
+              />
+              <div className="flex justify-end">
+                <Button type="submit" size="sm" disabled={postingComment} className="h-8 gap-1.5 rounded-lg px-4">
+                  {postingComment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                  Post Message
+                </Button>
+              </div>
             </form>
 
-            <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
-              {(data?.comments ?? []).length === 0 ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">No documentation comments yet.</p>
+            {/* Discussion Filter Pills */}
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  ["all", "All"],
+                  ["open", "Open"],
+                  ["resolved", "Resolved"],
+                ] as const
+              ).map(([fId, fLabel]) => (
+                <button
+                  key={fId}
+                  type="button"
+                  onClick={() => setDiscussionFilter(fId)}
+                  className={cn(
+                    "px-3 py-1 rounded-full text-[11px] font-medium border transition-colors",
+                    discussionFilter === fId
+                      ? "bg-primary/12 border-primary/35 text-foreground"
+                      : "border-border/60 text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {fLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredComments.length === 0 ? (
+                <div className="rounded-2xl border border-border/70 bg-card/60 py-14 text-center space-y-1.5">
+                  <MessageSquare className="w-6 h-6 text-muted-foreground/50 mx-auto" />
+                  <p className="text-xs text-muted-foreground">No schema discussions in this view yet.</p>
+                </div>
               ) : (
-                data!.comments.map((c) => (
-                  <div key={c.id} className="px-4 py-3 flex items-start justify-between gap-3 text-xs">
-                    <div className="space-y-1">
-                      <p className="font-mono text-[11px] font-medium">
-                        {c.targetTable}{c.targetColumn ? `.${c.targetColumn}` : ""}
-                        <span className="font-sans font-normal text-muted-foreground ml-2">by {c.authorEmail}</span>
-                      </p>
-                      <p className={cn("text-foreground/90", c.resolved && "line-through text-muted-foreground")}>
-                        {c.body}
-                      </p>
+                filteredComments.map((c) => (
+                  <div
+                    key={c.id}
+                    className={cn(
+                      "rounded-2xl border p-4 flex items-start justify-between gap-3 text-xs transition-colors",
+                      c.resolved
+                        ? "border-border/50 bg-card/40 opacity-80"
+                        : "border-border/70 bg-card/75"
+                    )}
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-[11px] font-bold shrink-0">
+                        {getInitials(null, c.authorEmail)}
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-foreground">{c.authorEmail}</span>
+                          <span className="font-mono text-[10.5px] px-2 py-0.5 rounded bg-secondary text-foreground">
+                            {c.targetTable}
+                            {c.targetColumn ? `.${c.targetColumn}` : ""}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground">
+                            {new Date(c.createdAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <p className={cn("text-xs text-foreground/90 leading-relaxed", c.resolved && "line-through text-muted-foreground")}>
+                          {c.body}
+                        </p>
+                      </div>
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
-                      className="h-7 gap-1 text-[11px] rounded-md shrink-0"
+                      className="h-7 gap-1 text-[11px] rounded-lg shrink-0"
                       onClick={async () => {
                         await toggleDocCommentResolvedAction(decodedId, c.id, !c.resolved);
-                        load();
+                        await load();
                       }}
                     >
                       <Check className="w-3 h-3" />
@@ -498,20 +898,20 @@ export default function TeamCollaborationPage({
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
+          <div className="rounded-2xl border border-border/70 bg-card/70 divide-y divide-border/50">
             {(data?.audits ?? []).length === 0 ? (
-              <p className="py-10 text-center text-xs text-muted-foreground">No audit events recorded yet for this connection.</p>
+              <p className="py-12 text-center text-xs text-muted-foreground">No audit events recorded yet for this connection.</p>
             ) : (
               data!.audits.map((a) => (
-                <div key={a.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div key={a.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
                   <div>
                     <p className="font-mono font-medium">{a.action}</p>
-                    <p className="text-[10px] text-muted-foreground">
+                    <p className="text-[10px] text-muted-foreground mt-0.5">
                       {new Date(a.createdAt).toLocaleString()}
                       {a.details ? ` · ${JSON.stringify(a.details)}` : ""}
                     </p>
                   </div>
-                  <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-secondary text-muted-foreground">
+                  <span className="text-[10px] uppercase px-2 py-0.5 rounded-md bg-secondary text-muted-foreground font-medium">
                     {a.status}
                   </span>
                 </div>

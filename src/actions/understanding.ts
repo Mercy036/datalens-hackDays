@@ -43,6 +43,7 @@ import {
   provisionNeo4jDatabaseForConnection,
   testCustomNeo4jConnection,
 } from "@/src/lib/neo4j";
+import { reportConnectProgress } from "@/src/lib/intelligence/connect-progress";
 import { applyRbacSetupForConnection, type RbacSetupInput } from "./rbac";
 import { buildGraphForInference } from "./graphBuilder";
 import { getOrGenerateBusinessReport } from "./rag";
@@ -53,6 +54,7 @@ export type StageScanInput = {
   ddl?: string;
   provider?: string;
   dialect?: "postgres" | "mysql" | "snowflake";
+  progressId?: string;
   rbac?: RbacSetupInput;
   customNeo4j?: {
     uri: string;
@@ -79,6 +81,14 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
     const userId = await getCurrentSessionUserId();
     if (!userId) return { success: false, error: "Please sign in to connect a database." };
 
+    reportConnectProgress(input.progressId, {
+      step: 1,
+      totalSteps: 5,
+      percent: 14,
+      label: "Validating connection",
+      detail: "Verifying session, SSL options, and connection target…",
+    });
+
     const isDdlUpload = Boolean(input.ddl?.trim());
     let connectionId = crypto.randomUUID();
     let dialect: "postgres" | "mysql" | "snowflake" = input.dialect ?? "postgres";
@@ -86,6 +96,13 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
     let snapshot;
 
     if (isDdlUpload) {
+      reportConnectProgress(input.progressId, {
+        step: 2,
+        totalSteps: 5,
+        percent: 38,
+        label: "Parsing SQL schema DDL",
+        detail: "Extracting tables, columns, primary keys, and foreign key links…",
+      });
       snapshot = parseSqlDdlToSnapshot(input.ddl!, {
         connectionId,
         databaseName: input.name.trim() || "Uploaded Schema",
@@ -159,6 +176,14 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
           database: input.customNeo4j.database?.trim() || null,
         };
       }
+
+      reportConnectProgress(input.progressId, {
+        step: 2,
+        totalSteps: 5,
+        percent: 38,
+        label: "Scanning schema metadata",
+        detail: "Introspecting tables, column types, and constraints (zero rows read)…",
+      });
 
       const scanRes = await scanDatabase("pending", trimmedUri, {
         includePolymorphic: false,
@@ -240,10 +265,24 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
     }
 
     // Persist ONLY canonical structural metadata (no dashboard, no RAG index yet!)
+    reportConnectProgress(input.progressId, {
+      step: 3,
+      totalSteps: 5,
+      percent: 62,
+      label: "Saving structural snapshot",
+      detail: `Storing metadata for ${snapshot.stats.tableCount} tables (${snapshot.stats.columnCount} columns)…`,
+    });
     const persistedSnapshot = { ...snapshot, connectionId };
     await persistCanonicalSnapshot(connectionId, persistedSnapshot);
 
     // Generate structured AI Understanding Draft (strictly metadata-only, zero rows)
+    reportConnectProgress(input.progressId, {
+      step: 4,
+      totalSteps: 5,
+      percent: 84,
+      label: "Drafting AI understanding",
+      detail: "Analyzing business domains, KPIs, and schema semantics…",
+    });
     const aiDraft = await generateAiUnderstandingDraft(persistedSnapshot);
     const now = new Date();
     const revisions: UnderstandingRevision[] = [
@@ -279,6 +318,15 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
       })
       .returning();
 
+    reportConnectProgress(input.progressId, {
+      step: 5,
+      totalSteps: 5,
+      percent: 100,
+      label: "Ready for review",
+      detail: "AI Understanding draft complete.",
+      done: true,
+    });
+
     return {
       success: true,
       joinSecret,
@@ -297,9 +345,19 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
       },
     };
   } catch (err: unknown) {
+    const msg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
+    reportConnectProgress(input.progressId, {
+      step: 5,
+      totalSteps: 5,
+      percent: 100,
+      label: "Failed",
+      detail: msg,
+      error: msg,
+      done: true,
+    });
     return {
       success: false,
-      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
+      error: msg,
     };
   }
 }
@@ -469,7 +527,8 @@ export type GenerationProgressStep = {
  */
 export async function approveAndGenerateWorkspaceAction(
   connectionId: string,
-  finalDraftInput: DatabaseUnderstanding
+  finalDraftInput: DatabaseUnderstanding,
+  progressId?: string
 ): Promise<{
   success: boolean;
   steps: GenerationProgressStep[];
@@ -477,6 +536,13 @@ export async function approveAndGenerateWorkspaceAction(
 }> {
   const steps: GenerationProgressStep[] = [];
   try {
+    reportConnectProgress(progressId, {
+      step: 1,
+      totalSteps: 5,
+      percent: 12,
+      label: "Saving approved understanding",
+      detail: "Validating finalized schema notes, metrics & business rules…",
+    });
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved || !resolved.userId) {
       return { success: false, steps, error: "Unauthorized or connection not found." };
@@ -719,6 +785,13 @@ export async function approveAndGenerateWorkspaceAction(
       detail: `Saved ${glossCount} context, terminology, rule & clarification entries.`,
     });
 
+    reportConnectProgress(progressId, {
+      step: 2,
+      totalSteps: 5,
+      percent: 38,
+      label: "Syncing Knowledge Graph",
+      detail: "Building Neo4j entity & relationship lineage graph…",
+    });
     // 5. Neo4j Knowledge Graph (best-effort; skipped cleanly for offline/schema_only)
     if (!resolved.uri.startsWith("schema-upload://")) {
       try {
@@ -744,6 +817,13 @@ export async function approveAndGenerateWorkspaceAction(
       });
     }
 
+    reportConnectProgress(progressId, {
+      step: 3,
+      totalSteps: 5,
+      percent: 62,
+      label: "Running Quality Audit",
+      detail: "Scoring schema health, documentation coverage & key integrity…",
+    });
     // 6. Deterministic Quality Audit
     try {
       const rep = await getOrGenerateBusinessReport(resolved.id, resolved.userId);
@@ -758,6 +838,13 @@ export async function approveAndGenerateWorkspaceAction(
       steps.push({ step: "Quality Audit", status: "warning", detail: "Quality audit skipped." });
     }
 
+    reportConnectProgress(progressId, {
+      step: 4,
+      totalSteps: 5,
+      percent: 84,
+      label: "Building Hybrid RAG Index",
+      detail: "Embedding validated tables & glossary terms into pgvector…",
+    });
     // 7. Index user-validated metadata into pgvector Hybrid RAG
     try {
       const idx = await indexKnowledgeForConnection(resolved.id);
@@ -790,12 +877,31 @@ export async function approveAndGenerateWorkspaceAction(
     revalidatePath(`/dashboard/glossary/${resolved.id}`);
     revalidatePath(`/dashboard/metrics/${resolved.id}`);
 
+    reportConnectProgress(progressId, {
+      step: 5,
+      totalSteps: 5,
+      percent: 100,
+      label: "Workspace ready",
+      detail: "All schema intelligence artifacts generated.",
+      done: true,
+    });
+
     return { success: true, steps };
   } catch (err: unknown) {
+    const msg = redactSecretsFromText(err instanceof Error ? err.message : String(err));
+    reportConnectProgress(progressId, {
+      step: 5,
+      totalSteps: 5,
+      percent: 100,
+      label: "Generation failed",
+      detail: msg,
+      error: msg,
+      done: true,
+    });
     return {
       success: false,
       steps,
-      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
+      error: msg,
     };
   }
 }

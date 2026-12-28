@@ -143,15 +143,13 @@ const DashboardLayout = ({
     const load = (force = false) => {
       if (!force) {
         const cached = connectionsCache.get(userId);
-        if (cached && Date.now() - cached.fetchedAt < CONNECTIONS_CACHE_TTL_MS) {
+        if (cached && Date.now() - cached.fetchedAt < 5_000) {
           setConnections(cached.data);
           return;
         }
         const persisted = getClientCache<SafeConnectionDTO[]>(userId, "connections", "list");
         if (persisted && persisted.length > 0) {
           setConnections(persisted);
-          connectionsCache.set(userId, { data: persisted, fetchedAt: Date.now() });
-          return;
         }
       } else {
         clearClientCacheScope(userId, "connections");
@@ -160,7 +158,7 @@ const DashboardLayout = ({
         if (cancelled) return;
         if (res.success && res.data) {
           connectionsCache.set(userId, { data: res.data, fetchedAt: Date.now() });
-          setClientCache(userId, "connections", "list", res.data, 120);
+          setClientCache(userId, "connections", "list", res.data, 60);
           setConnections(res.data);
         }
       });
@@ -168,12 +166,15 @@ const DashboardLayout = ({
 
     load(false);
     const onRefresh = () => load(true);
+    const onFocus = () => load(true);
     window.addEventListener("datalens:connections-updated", onRefresh);
+    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       window.removeEventListener("datalens:connections-updated", onRefresh);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, pathname]);
 
   const handleSwitchDatabase = (newConnId: string) => {
     if (!newConnId) return;
@@ -360,9 +361,8 @@ const DashboardLayout = ({
           base: "/dashboard/evaluations",
         },
         {
-          featureKey: "team",
           label: "Team",
-          desc: "Workspace roles, comments & audit trail",
+          desc: "Team members, RBAC permissions, and doc discussions",
           icon: Users,
           path: `/dashboard/team/${encodeURIComponent(lastConnId)}`,
           base: "/dashboard/team",

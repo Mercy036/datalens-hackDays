@@ -17,6 +17,7 @@ import {
   type SidebarFeatureKey,
 } from "@/src/lib/security/rbac";
 import { ensureRbacSchema } from "@/src/lib/security/rbac-schema";
+import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 
 export type RbacStageInput = {
   id?: string;
@@ -98,15 +99,39 @@ export async function applyRbacSetupForConnection(
       })
       .where(eq(connections.id, connectionId));
 
-    // Replace stages cleanly and re-map/insert member rows
-    await db.delete(connectionRoles).where(eq(connectionRoles.connectionId, connectionId));
+    // Snapshot existing joined memberships so saving/updating RBAC stages
+    // NEVER wipes a joined member's `userId` or `joinedAt` (prevents losing access / switching DBs).
+    const existingMemberRows = await db
+      .select()
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.connectionId, connectionId));
+
+    const preservedByEmail = new Map<
+      string,
+      { userId: string | null; joinedAt: Date | null; invitedBy: string | null }
+    >();
+    for (const row of existingMemberRows) {
+      const key = row.email.trim().toLowerCase();
+      if (!preservedByEmail.has(key)) {
+        preservedByEmail.set(key, {
+          userId: row.userId ?? null,
+          joinedAt: row.joinedAt ?? null,
+          invitedBy: row.invitedBy ?? null,
+        });
+      }
+    }
+
+    // Replace stages cleanly while preserving existing member joins
     await db.delete(workspaceMembers).where(eq(workspaceMembers.connectionId, connectionId));
+    await db.delete(connectionRoles).where(eq(connectionRoles.connectionId, connectionId));
 
     const seenEmails = new Set<string>();
+    const insertedStageIds: Array<{ id: string; name: string }> = [];
+
     for (let idx = 0; idx < stages.length; idx++) {
       const stage = stages[idx];
       const stageName = stage.name.trim();
-      const roleId = crypto.randomUUID();
+      const roleId = stage.id && stage.id.trim().length > 0 ? stage.id.trim() : crypto.randomUUID();
       const features = sanitizeFeatures(stage.allowedFeatures);
 
       await db.insert(connectionRoles).values({
@@ -116,6 +141,7 @@ export async function applyRbacSetupForConnection(
         allowedFeatures: features,
         sortOrder: idx,
       });
+      insertedStageIds.push({ id: roleId, name: stageName });
 
       const legacyRole = mapStageNameToLegacyRole(stageName);
       for (const rawEmail of stage.emails) {
@@ -123,7 +149,7 @@ export async function applyRbacSetupForConnection(
         if (!cleanEmail || !cleanEmail.includes("@") || seenEmails.has(cleanEmail)) continue;
         seenEmails.add(cleanEmail);
 
-        // If a registered user already has this email, keep userId null until they join with secret key
+        const prior = preservedByEmail.get(cleanEmail);
         await db.insert(workspaceMembers).values({
           id: crypto.randomUUID(),
           connectionId,
@@ -131,8 +157,43 @@ export async function applyRbacSetupForConnection(
           role: legacyRole,
           roleId,
           roleName: stageName,
-          invitedBy: ownerUserId,
+          userId: prior?.userId ?? null,
+          joinedAt: prior?.joinedAt ?? null,
+          invitedBy: prior?.invitedBy ?? ownerUserId,
         });
+      }
+    }
+
+    // Preserve any already-joined member whose email wasn't typed into a stage chip directly,
+    // keeping them attached to their matching or first stage so owner stage edits never kick them out.
+    for (const prevRow of existingMemberRows) {
+      const cleanEmail = prevRow.email.trim().toLowerCase();
+      if (!prevRow.userId || seenEmails.has(cleanEmail)) continue;
+      seenEmails.add(cleanEmail);
+
+      const fallbackStage =
+        insertedStageIds.find(
+          (st) => st.name.toLowerCase() === (prevRow.roleName || "").toLowerCase()
+        ) ?? insertedStageIds[0];
+
+      await db.insert(workspaceMembers).values({
+        id: crypto.randomUUID(),
+        connectionId,
+        email: cleanEmail,
+        role: fallbackStage ? mapStageNameToLegacyRole(fallbackStage.name) : prevRow.role,
+        roleId: fallbackStage?.id ?? null,
+        roleName: fallbackStage?.name ?? prevRow.roleName,
+        userId: prevRow.userId,
+        joinedAt: prevRow.joinedAt,
+        invitedBy: prevRow.invitedBy ?? ownerUserId,
+      });
+    }
+
+    // Invalidate caches for owner + all joined users so updated sidebar features take effect immediately
+    await invalidateConnectionCache(ownerUserId, connectionId);
+    for (const prevRow of existingMemberRows) {
+      if (prevRow.userId) {
+        await invalidateConnectionCache(prevRow.userId, connectionId);
       }
     }
 
@@ -322,10 +383,12 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
     isOwner: boolean;
     rbacEnabled: boolean;
     joinSecret: string | null;
+    owner: { id: string; name: string; email: string } | null;
     stages: ConnectionRoleDTO[];
     members: Array<{
       id: string;
       email: string;
+      name: string | null;
       roleId: string | null;
       roleName: string;
       joined: boolean;
@@ -351,7 +414,13 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
 
     if (!conn) return { success: false, error: "Connection not found." };
 
-    const [roleRows, memberRows] = await Promise.all([
+    const [ownerRow] = await db
+      .select({ id: user.id, name: user.name, email: user.email })
+      .from(user)
+      .where(eq(user.id, conn.userId))
+      .limit(1);
+
+    const [roleRows, memberRows, joinedUsers] = await Promise.all([
       db
         .select()
         .from(connectionRoles)
@@ -362,7 +431,11 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
         .from(workspaceMembers)
         .where(eq(workspaceMembers.connectionId, resolved.id))
         .orderBy(asc(workspaceMembers.createdAt)),
+      db.select({ id: user.id, name: user.name, email: user.email }).from(user),
     ]);
+
+    const userById = new Map(joinedUsers.map((u) => [u.id, u]));
+    const userByEmail = new Map(joinedUsers.map((u) => [u.email.toLowerCase(), u]));
 
     let joinSecret: string | null = null;
     if (resolved.isOwner && conn.joinSecretEncrypted) {
@@ -379,20 +452,29 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
         isOwner: resolved.isOwner,
         rbacEnabled: conn.rbacEnabled,
         joinSecret,
+        owner: ownerRow
+          ? { id: ownerRow.id, name: ownerRow.name, email: ownerRow.email }
+          : null,
         stages: roleRows.map((r) => ({
           id: r.id,
           name: r.name,
           allowedFeatures: sanitizeFeatures(Array.isArray(r.allowedFeatures) ? r.allowedFeatures : []),
           sortOrder: r.sortOrder,
         })),
-        members: memberRows.map((m) => ({
-          id: m.id,
-          email: m.email,
-          roleId: m.roleId ?? null,
-          roleName: m.roleName || m.role,
-          joined: Boolean(m.userId),
-          createdAt: m.createdAt.toISOString(),
-        })),
+        members: memberRows.map((m) => {
+          const matchedUser =
+            (m.userId ? userById.get(m.userId) : undefined) ??
+            userByEmail.get(m.email.toLowerCase());
+          return {
+            id: m.id,
+            email: m.email,
+            name: matchedUser?.name ?? null,
+            roleId: m.roleId ?? null,
+            roleName: m.roleName || m.role,
+            joined: Boolean(m.userId),
+            createdAt: m.createdAt.toISOString(),
+          };
+        }),
       },
     };
   } catch (err: unknown) {
@@ -508,6 +590,37 @@ export async function assignMemberToStageAction(
       });
     }
 
+    revalidatePath(`/dashboard/team/${resolved.id}`);
+    return { success: true };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function removeRbacMemberAction(
+  connectionId: string,
+  memberId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    await ensureRbacSchema();
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can remove team members." };
+    }
+
+    const [removed] = await db
+      .delete(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.id, memberId),
+          eq(workspaceMembers.connectionId, resolved.id)
+        )
+      )
+      .returning();
+
+    if (removed?.userId) {
+      await invalidateConnectionCache(removed.userId, resolved.id);
+    }
     revalidatePath(`/dashboard/team/${resolved.id}`);
     return { success: true };
   } catch (err: unknown) {

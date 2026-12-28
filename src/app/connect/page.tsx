@@ -53,17 +53,12 @@ import {
   importSpreadsheetAction,
   type SpreadsheetFilePayload,
 } from "@/src/actions/excelImport";
-import {
-  joinConnectionBySecretAction,
-  type RbacStageInput,
-} from "@/src/actions/rbac";
+import { joinConnectionBySecretAction } from "@/src/actions/rbac";
 import {
   inferSpreadsheetSchema,
   parseSpreadsheetFile,
   type ParsedSheet,
 } from "@/src/lib/connectors/excel-csv";
-import { DEFAULT_RBAC_STAGES } from "@/src/lib/security/rbac";
-import { RbacStageBuilder } from "@/src/components/dashboard/RbacStageBuilder";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import {
   Dialog,
@@ -116,14 +111,12 @@ export default function ConnectPage() {
   const [selectedDB, setSelectedDB] = useState<SqlFormProvider>("postgresql");
   const [inputMode, setInputMode] = useState<InputMode>("credentials");
   const [connName, setConnName] = useState("");
-
-  // Role-Based Access Control (RBAC) setup state
-  const [rbacEnabled, setRbacEnabled] = useState(false);
-  const [rbacStages, setRbacStages] = useState<RbacStageInput[]>(() =>
-    DEFAULT_RBAC_STAGES.map((s) => ({ ...s, emails: [] }))
-  );
-  const [createdJoinSecret, setCreatedJoinSecret] = useState<string | null>(null);
-  const [secretCopied, setSecretCopied] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{
+    percent: number;
+    label: string;
+    detail: string;
+    elapsedSec: number;
+  } | null>(null);
 
   // Structured credentials fields (Host, Port, Database, Username, Password, SSL Mode)
   const [host, setHost] = useState("");
@@ -547,6 +540,41 @@ export default function ConnectPage() {
     }
   };
 
+  const startLiveProgress = (progressId: string, initialLabel: string, initialDetail: string) => {
+    const startedAt = Date.now();
+    setScanProgress({
+      percent: 10,
+      label: initialLabel,
+      detail: initialDetail,
+      elapsedSec: 0,
+    });
+    const pollTimer = setInterval(async () => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      try {
+        const res = await fetch(`/api/connect/progress?id=${encodeURIComponent(progressId)}`);
+        if (res.ok) {
+          const payload = await res.json();
+          if (payload?.progress) {
+            setScanProgress({
+              percent: payload.progress.percent,
+              label: payload.progress.label,
+              detail: payload.progress.detail,
+              elapsedSec,
+            });
+            return;
+          }
+        }
+      } catch {
+        // retry on next interval
+      }
+      setScanProgress((prev) => (prev ? { ...prev, elapsedSec } : prev));
+    }, 450);
+
+    return () => {
+      clearInterval(pollTimer);
+    };
+  };
+
   const runConnectPipeline = async (
     finalUri: string,
     syncMode?: "refresh" | "rescan"
@@ -557,8 +585,6 @@ export default function ConnectPage() {
     setError(null);
     setSteps([]);
     setConnectedId(null);
-    setCreatedJoinSecret(null);
-    setSecretCopied(false);
 
     try {
       const res = await connectAndInitializeDatabase({
@@ -569,7 +595,6 @@ export default function ConnectPage() {
         provider: selectedDB,
         autoEnrichAi: syncMode === "rescan" ? true : autoEnrichAi,
         syncMode,
-        rbac: rbacEnabled ? { enabled: true, stages: rbacStages } : undefined,
         customNeo4j:
           showCustomNeo4j && neo4jUri.trim()
             ? {
@@ -596,11 +621,10 @@ export default function ConnectPage() {
         // ignore
       }
       setConnectedId(res.connectionId);
-      setCreatedJoinSecret(res.joinSecret ?? null);
       setIsConnecting(false);
 
       const hasWarnings = res.steps.some((s) => s.status === "warning");
-      if (!hasWarnings && !res.joinSecret) {
+      if (!hasWarnings) {
         router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
       }
     } catch (err: unknown) {
@@ -629,8 +653,25 @@ export default function ConnectPage() {
       setError(null);
       setSteps([]);
       setConnectedId(null);
-      setCreatedJoinSecret(null);
-      setSecretCopied(false);
+      setScanProgress({
+        percent: 25,
+        label: "Importing CSV & Excel tables",
+        detail: `Parsing ${effectiveIncludedSheets.length} table(s), inferring PK/FK links, and building intelligence…`,
+        elapsedSec: 0,
+      });
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        setScanProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                percent: Math.min(90, prev.percent + 4),
+                elapsedSec,
+              }
+            : prev
+        );
+      }, 900);
       try {
         const res = await importSpreadsheetAction({
           files: spreadsheetFiles,
@@ -641,13 +682,20 @@ export default function ConnectPage() {
           customDbUri: sheetCustomUri.trim() || undefined,
           connectionName: connName.trim() || undefined,
           autoEnrichAi,
-          rbac: rbacEnabled ? { enabled: true, stages: rbacStages } : undefined,
         });
+        clearInterval(timer);
         if (!res.success) {
+          setScanProgress(null);
           setError(res.error);
           setIsConnecting(false);
           return;
         }
+        setScanProgress({
+          percent: 100,
+          label: "Import complete",
+          detail: "Opening workspace…",
+          elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+        });
         const resultSteps = res.steps ?? [];
         setSteps(resultSteps);
         try {
@@ -657,13 +705,14 @@ export default function ConnectPage() {
           // ignore
         }
         setConnectedId(res.connectionId);
-        setCreatedJoinSecret(res.joinSecret ?? null);
         setIsConnecting(false);
         const hasWarnings = resultSteps.some((s) => s.status === "warning");
-        if (!hasWarnings && !res.joinSecret) {
+        if (!hasWarnings) {
           router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
         }
       } catch (err: unknown) {
+        clearInterval(timer);
+        setScanProgress(null);
         setError(err instanceof Error ? err.message : "Spreadsheet import failed.");
         setIsConnecting(false);
       }
@@ -676,8 +725,12 @@ export default function ConnectPage() {
       setError(null);
       setSteps([]);
       setConnectedId(null);
-      setCreatedJoinSecret(null);
-      setSecretCopied(false);
+      const progressId = crypto.randomUUID();
+      const stopPolling = startLiveProgress(
+        progressId,
+        "Parsing SQL schema",
+        "Reading CREATE TABLE definitions and inferring relationships…"
+      );
       try {
         const res = await connectAndScanForReviewAction({
           name:
@@ -685,23 +738,32 @@ export default function ConnectPage() {
             schemaFileName?.replace(/\.(sql|ddl|txt)$/i, "") ||
             `${activeMeta.name} Schema`,
           ddl: schemaSql,
+          progressId,
           dialect:
             selectedDB === "postgresql"
               ? "postgres"
               : selectedDB === "mysql"
                 ? "mysql"
                 : "snowflake",
-          rbac: rbacEnabled ? { enabled: true, stages: rbacStages } : undefined,
         });
+        stopPolling();
         if (!res.success || !res.session) {
+          setScanProgress(null);
           setError(res.error || "Failed to parse and analyze SQL schema.");
           setIsConnecting(false);
           return;
         }
+        setScanProgress({
+          percent: 100,
+          label: "Ready for review",
+          detail: "Opening AI Understanding review…",
+          elapsedSec: 0,
+        });
         setIsConnecting(false);
-        setCreatedJoinSecret(res.joinSecret ?? null);
         setReviewSession(res.session);
       } catch (err: unknown) {
+        stopPolling();
+        setScanProgress(null);
         setError(err instanceof Error ? err.message : "Failed to parse and save the SQL schema.");
         setIsConnecting(false);
       }
@@ -736,10 +798,18 @@ export default function ConnectPage() {
 
     setIsConnecting(true);
     setError(null);
+    const progressId = crypto.randomUUID();
+    const stopPolling = startLiveProgress(
+      progressId,
+      "Validating connection",
+      "Checking connection target and workspace access…"
+    );
 
     try {
       const check = await checkExistingConnectionAction(finalUri);
       if (check.exists) {
+        stopPolling();
+        setScanProgress(null);
         setIsConnecting(false);
         setPendingUri(finalUri);
         setExistingMatch(check.connection);
@@ -757,6 +827,7 @@ export default function ConnectPage() {
           `${activeMeta.name} — ${database.trim() || detectedEnv || "Source"}`,
         uri: finalUri,
         provider: selectedDB,
+        progressId,
         customNeo4j:
           showCustomNeo4j && neo4jUri.trim()
             ? {
@@ -767,14 +838,24 @@ export default function ConnectPage() {
               }
             : null,
       });
+      stopPolling();
       if (!res.success || !res.session) {
+        setScanProgress(null);
         setError(res.error || "Could not scan database metadata.");
         setIsConnecting(false);
         return;
       }
+      setScanProgress({
+        percent: 100,
+        label: "Ready for review",
+        detail: "Opening AI Understanding review…",
+        elapsedSec: 0,
+      });
       setIsConnecting(false);
       setReviewSession(res.session);
     } catch (err: unknown) {
+      stopPolling();
+      setScanProgress(null);
       setError(err instanceof Error ? err.message : "Failed to scan database metadata.");
       setIsConnecting(false);
     }
@@ -818,7 +899,7 @@ export default function ConnectPage() {
         <p className="text-muted-foreground max-w-xl mx-auto text-sm">
           {connectActionMode === "join"
             ? "Enter the Secret Key shared by your connection owner to unlock access for your assigned role."
-            : "Connect PostgreSQL, MySQL, Snowflake, SQL dumps, or Excel/CSV files — and optionally configure stage-based Role-Based Access Control."}
+            : "Connect PostgreSQL, MySQL, Snowflake, SQL dumps, or CSV/Excel multi-table datasets. Configure team RBAC anytime under Team in the sidebar."}
         </p>
 
         {/* Create New vs Join Existing Connection Mode Switch */}
@@ -2043,43 +2124,33 @@ export default function ConnectPage() {
           </div>
         </label>
 
-        {/* Optional Role-Based Access Control (RBAC) Setup */}
-        {inputMode !== "bridge" && (
-          <div className="rounded-xl border border-border bg-card/60 p-4 space-y-3">
-            <label className="flex items-start gap-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rbacEnabled}
-                onChange={(e) => setRbacEnabled(e.target.checked)}
-                className="mt-1"
-              />
-              <div className="text-xs flex-1">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <ShieldCheck className="w-3.5 h-3.5 text-primary" />
-                  Set up Role-Based Access Control (RBAC)
-                </div>
-                <p className="text-muted-foreground mt-0.5">
-                  Create custom member stages (e.g. Member, Manager, Admin), choose which sidebar features each stage can access, add authorized member emails, and generate a shareable Secret Key.
-                </p>
-              </div>
-            </label>
-
-            {rbacEnabled && (
-              <div className="pt-2 border-t border-border/60">
-                <RbacStageBuilder
-                  stages={rbacStages}
-                  onChange={setRbacStages}
-                  disabled={isConnecting}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
         {error && (
           <div className="p-3 text-xs bg-destructive/10 border border-destructive/20 text-destructive rounded-lg flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {isConnecting && scanProgress && (
+          <div className="rounded-xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+                {scanProgress.label}
+              </span>
+              <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
+                {scanProgress.percent}% · {scanProgress.elapsedSec}s
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
+                style={{ width: `${scanProgress.percent}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {scanProgress.detail}
+            </p>
           </div>
         )}
 
@@ -2105,33 +2176,6 @@ export default function ConnectPage() {
                 </div>
               </div>
             ))}
-
-            {createdJoinSecret && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5" /> Connection Secret Key Ready
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(createdJoinSecret);
-                      setSecretCopied(true);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-medium hover:bg-emerald-700 transition-colors"
-                  >
-                    <Copy className="w-3 h-3" />
-                    {secretCopied ? "Copied!" : "Copy Key"}
-                  </button>
-                </div>
-                <code className="block w-full rounded-lg border border-emerald-500/20 bg-background px-3 py-2 text-xs font-mono break-all select-all">
-                  {createdJoinSecret}
-                </code>
-                <p className="text-[11px] text-muted-foreground">
-                  Share this Secret Key with your added members so they can open <strong>Join Existing Connection</strong> and receive their assigned stage access. You can also manage stages &amp; rotate this key anytime under <strong>Team &amp; Governance</strong>.
-                </p>
-              </div>
-            )}
 
             {connectedId && (
               <Button

@@ -114,6 +114,183 @@ function toggleItem(list: string[], item: string): string[] {
   return list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 }
 
+type LayoutVariant = "executive" | "balanced" | "analytical";
+
+const LAYOUT_OPTIONS: Array<{
+  id: LayoutVariant;
+  title: string;
+  desc: string;
+  badge: string;
+}> = [
+  {
+    id: "executive",
+    title: "Executive layout",
+    desc: "Clean headline KPIs, trend curves & executive brief",
+    badge: "4–6 high-level tiles",
+  },
+  {
+    id: "balanced",
+    title: "Balanced layout",
+    desc: "KPI strip, interactive charts, breakdowns & filters",
+    badge: "8–10 mixed charts",
+  },
+  {
+    id: "analytical",
+    title: "Analytical layout",
+    desc: "Deep distributions, correlations & drill-down tables",
+    badge: "12+ multi-chart view",
+  },
+];
+
+function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
+  return (
+    <div className="w-full rounded-xl border border-border/80 dark:border-white/[0.12] bg-background/95 dark:bg-zinc-950/95 p-3 shadow-2xl space-y-2.5 text-[10px]">
+      {/* Mini window header */}
+      <div className="flex items-center justify-between border-b border-border/50 pb-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="w-2 h-2 rounded-full bg-rose-400/70" />
+          <span className="w-2 h-2 rounded-full bg-amber-400/70" />
+          <span className="w-2 h-2 rounded-full bg-emerald-400/80" />
+          <span className="ml-1 font-semibold capitalize text-foreground">
+            {layout} Dashboard Example
+          </span>
+        </div>
+        <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono text-[9px]">
+          {layout === "executive" ? "Summary" : layout === "balanced" ? "Standard" : "Deep Dive"}
+        </span>
+      </div>
+
+      {/* Mini Filter bar (Balanced & Analytical) */}
+      {layout !== "executive" && (
+        <div className="flex items-center gap-1.5">
+          <div className="h-3.5 w-16 rounded bg-secondary/80 border border-border/50" />
+          <div className="h-3.5 w-20 rounded bg-secondary/80 border border-border/50" />
+          <div className="h-3.5 flex-1 rounded bg-secondary/40" />
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      <div className={cn("grid gap-1.5", layout === "executive" ? "grid-cols-3" : "grid-cols-4")}>
+        {Array.from({ length: layout === "executive" ? 3 : 4 }).map((_, i) => (
+          <div
+            key={i}
+            className="rounded-lg border border-border/60 bg-card/80 p-1.5 space-y-1"
+          >
+            <div className="h-1.5 w-8 rounded bg-muted-foreground/30" />
+            <div className="h-2.5 w-10 rounded bg-primary/40" />
+            <div className="h-1 w-6 rounded bg-emerald-500/50" />
+          </div>
+        ))}
+      </div>
+
+      {/* Layout-specific Chart Grid */}
+      {layout === "executive" && (
+        <div className="grid grid-cols-3 gap-1.5">
+          <div className="col-span-2 rounded-lg border border-border/60 bg-card/70 p-2 flex flex-col justify-between h-24">
+            <div className="h-1.5 w-16 rounded bg-muted-foreground/30" />
+            <svg viewBox="0 0 120 42" className="w-full h-14 overflow-visible">
+              <defs>
+                <linearGradient id="execGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="rgb(16,185,129)" stopOpacity="0.35" />
+                  <stop offset="100%" stopColor="rgb(16,185,129)" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M0 36 L20 28 L42 30 L64 18 L86 21 L108 10 L120 6 L120 42 L0 42 Z"
+                fill="url(#execGrad)"
+              />
+              <path
+                d="M0 36 L20 28 L42 30 L64 18 L86 21 L108 10 L120 6"
+                fill="none"
+                stroke="rgb(16,185,129)"
+                strokeWidth="2"
+              />
+            </svg>
+          </div>
+          <div className="rounded-lg border border-border/60 bg-primary/5 p-2 space-y-1.5 h-24">
+            <div className="h-1.5 w-12 rounded bg-primary/60" />
+            <div className="h-1.5 w-full rounded bg-muted-foreground/25" />
+            <div className="h-1.5 w-5/6 rounded bg-muted-foreground/25" />
+            <div className="h-1.5 w-4/5 rounded bg-muted-foreground/25" />
+            <div className="h-1.5 w-3/4 rounded bg-emerald-500/35" />
+          </div>
+        </div>
+      )}
+
+      {layout === "balanced" && (
+        <div className="grid grid-cols-2 gap-1.5">
+          {/* Bar Chart */}
+          <div className="rounded-lg border border-border/60 bg-card/70 p-2 h-20 flex flex-col justify-between">
+            <div className="h-1.5 w-14 rounded bg-muted-foreground/30" />
+            <div className="flex items-end gap-1.5 h-11 pt-1">
+              {[45, 80, 62, 95, 70, 52].map((h, i) => (
+                <div
+                  key={i}
+                  className="flex-1 rounded-t bg-primary/65"
+                  style={{ height: `${h}%` }}
+                />
+              ))}
+            </div>
+          </div>
+          {/* Donut + Trend */}
+          <div className="rounded-lg border border-border/60 bg-card/70 p-2 h-20 flex items-center gap-2">
+            <div className="w-11 h-11 rounded-full border-[5px] border-primary/70 border-t-emerald-400 border-r-sky-400 shrink-0" />
+            <div className="flex-1 space-y-1.5">
+              <div className="h-1.5 w-full rounded bg-primary/40" />
+              <div className="h-1.5 w-4/5 rounded bg-sky-400/50" />
+              <div className="h-1.5 w-3/5 rounded bg-emerald-400/50" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {layout === "analytical" && (
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
+            <div className="rounded-lg border border-border/60 bg-card/70 p-1.5 h-14 flex items-end gap-1">
+              {[35, 70, 55, 90, 60, 82, 48].map((h, i) => (
+                <div key={i} className="flex-1 rounded-t bg-primary/70" style={{ height: `${h}%` }} />
+              ))}
+            </div>
+            <div className="rounded-lg border border-border/60 bg-card/70 p-1.5 h-14 relative overflow-hidden">
+              {[
+                [14, 70],
+                [28, 45],
+                [42, 60],
+                [56, 25],
+                [72, 35],
+                [85, 20],
+              ].map(([x, y], i) => (
+                <span
+                  key={i}
+                  className="absolute w-1.5 h-1.5 rounded-full bg-sky-400"
+                  style={{ left: `${x}%`, top: `${y}%` }}
+                />
+              ))}
+            </div>
+            <div className="rounded-lg border border-border/60 bg-card/70 p-1.5 h-14 flex flex-col justify-center gap-1">
+              <div className="h-1.5 w-full rounded bg-emerald-500/50" />
+              <div className="h-1.5 w-4/5 rounded bg-primary/45" />
+              <div className="h-1.5 w-2/3 rounded bg-amber-400/50" />
+            </div>
+          </div>
+          {/* Mini Data Table Matrix */}
+          <div className="rounded-lg border border-border/60 bg-card/60 p-1.5 space-y-1">
+            {[0, 1, 2].map((r) => (
+              <div key={r} className="grid grid-cols-4 gap-1">
+                <div className="h-1.5 rounded bg-muted-foreground/25" />
+                <div className="h-1.5 rounded bg-muted-foreground/20" />
+                <div className="h-1.5 rounded bg-primary/35" />
+                <div className="h-1.5 rounded bg-emerald-500/35" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DashboardIntentPanel({
   connectionId,
   connectionName,
@@ -134,8 +311,15 @@ export function DashboardIntentPanel({
   const router = useRouter();
   const [config, setConfig] = useState<DashboardIntentConfig>(initialConfig);
   const [activeStep, setActiveStep] = useState<StepId>("objectives");
+  const [hoveredLayout, setHoveredLayout] = useState<LayoutVariant | null>(null);
   const [interpreting, setInterpreting] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [buildProgress, setBuildProgress] = useState<{
+    percent: number;
+    label: string;
+    detail: string;
+    elapsedSec: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const stepIdx = STEP_SECTIONS.findIndex((s) => s.id === activeStep);
@@ -169,14 +353,42 @@ export function DashboardIntentPanel({
   const handleSubmit = async (useDefaults = false) => {
     setGenerating(true);
     setError(null);
+    const startedAt = Date.now();
+    const stages = [
+      { p: 20, label: "Saving analytics intent", detail: "Storing objectives, target tables & layout preferences…" },
+      { p: 48, label: "Synthesizing SQL widgets", detail: "Designing verified charts, KPIs, and relationships…" },
+      { p: 76, label: "Validating chart queries", detail: "Running safe read-only SQL against your data source…" },
+      { p: 92, label: "Finalizing dashboard", detail: "Compiling summaries, filters, and layout…" },
+    ];
+    setBuildProgress({ percent: stages[0].p, label: stages[0].label, detail: stages[0].detail, elapsedSec: 0 });
+    const timer = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const stageIdx = elapsedSec < 3 ? 0 : elapsedSec < 7 ? 1 : elapsedSec < 12 ? 2 : 3;
+      const st = stages[stageIdx];
+      setBuildProgress({
+        percent: Math.min(95, st.p + Math.min(8, elapsedSec)),
+        label: st.label,
+        detail: st.detail,
+        elapsedSec,
+      });
+    }, 800);
+
     const payload = useDefaults ? suggestions.defaultConfig : config;
     try {
       const res = await saveAndGenerateTailoredDashboardAction(connectionId, payload);
+      clearInterval(timer);
       if (!res.success) {
+        setBuildProgress(null);
         setError(res.error || "Dashboard generation failed.");
         setGenerating(false);
         return;
       }
+      setBuildProgress({
+        percent: 100,
+        label: "Dashboard ready",
+        detail: "Redirecting to your generated dashboard…",
+        elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+      });
       try {
         localStorage.setItem("last_connection_id", connectionId);
         window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
@@ -191,6 +403,8 @@ export function DashboardIntentPanel({
         router.push("/dashboard");
       }
     } catch (err: unknown) {
+      clearInterval(timer);
+      setBuildProgress(null);
       setError(err instanceof Error ? err.message : "Generation failed.");
       setGenerating(false);
     }
@@ -736,22 +950,73 @@ export function DashboardIntentPanel({
                       <h2 className="text-base font-semibold">Final Dashboard Preferences</h2>
                       <p className="text-xs text-muted-foreground mt-0.5">Quick finishing touches before we generate your dashboard.</p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {(["executive", "balanced", "analytical"] as const).map((l) => (
-                        <button
-                          key={l}
-                          type="button"
-                          onClick={() => setConfig((p) => ({ ...p, layout: l }))}
-                          className={cn(
-                            "p-3 rounded-xl border text-left capitalize text-xs font-medium transition-colors",
-                            config.layout === l
-                              ? "bg-primary/12 border-primary/35 text-foreground"
-                              : "bg-background/40 dark:bg-zinc-800/30 border-border/60 dark:border-white/[0.07] text-muted-foreground"
-                          )}
-                        >
-                          {l} layout
-                        </button>
-                      ))}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted-foreground">
+                          Dashboard Layout Style <span className="text-[11px] opacity-80">(hover any card to preview screen)</span>
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 relative">
+                        {LAYOUT_OPTIONS.map((opt) => {
+                          const isSelected = config.layout === opt.id;
+                          const isHovered = hoveredLayout === opt.id;
+                          return (
+                            <div
+                              key={opt.id}
+                              className="relative"
+                              onMouseEnter={() => setHoveredLayout(opt.id)}
+                              onMouseLeave={() => setHoveredLayout((cur) => (cur === opt.id ? null : cur))}
+                              onFocus={() => setHoveredLayout(opt.id)}
+                              onBlur={() => setHoveredLayout((cur) => (cur === opt.id ? null : cur))}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setConfig((p) => ({ ...p, layout: opt.id }))}
+                                className={cn(
+                                  "w-full p-3.5 rounded-xl border text-left transition-all space-y-1.5",
+                                  isSelected
+                                    ? "bg-primary/12 border-primary/45 text-foreground shadow-xs"
+                                    : "bg-background/40 dark:bg-zinc-800/30 border-border/60 dark:border-white/[0.07] text-muted-foreground hover:border-primary/35 hover:text-foreground"
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="text-xs font-semibold capitalize">{opt.title}</span>
+                                  <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground font-mono">
+                                    {opt.badge}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] opacity-85 leading-snug">{opt.desc}</p>
+                              </button>
+
+                              {/* Animated Floating Small-Screen Preview Popup on Hover */}
+                              <AnimatePresence>
+                                {isHovered && (
+                                  <motion.div
+                                    initial={{ opacity: 0, y: 10, scale: 0.94 }}
+                                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                                    className="pointer-events-none hidden sm:block absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+10px)] w-72 z-50"
+                                  >
+                                    <LayoutPreviewScreen layout={opt.id} />
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Smooth Always-Visible Inline Preview for Mobile or Active Selection */}
+                      <motion.div
+                        key={hoveredLayout ?? config.layout}
+                        initial={{ opacity: 0.6, scale: 0.985 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.18 }}
+                        className="pt-1"
+                      >
+                        <LayoutPreviewScreen layout={hoveredLayout ?? (config.layout as LayoutVariant) ?? "balanced"} />
+                      </motion.div>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(
@@ -882,6 +1147,27 @@ export function DashboardIntentPanel({
             </div>
           </aside>
         </div>
+
+        {generating && buildProgress && (
+          <div className="rounded-2xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+                {buildProgress.label}
+              </span>
+              <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
+                {buildProgress.percent}% · {buildProgress.elapsedSec}s
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
+                style={{ width: `${buildProgress.percent}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">{buildProgress.detail}</p>
+          </div>
+        )}
 
         {error && (
           <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
