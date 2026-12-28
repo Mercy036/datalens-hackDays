@@ -209,7 +209,9 @@ export function SourceSwitcher({
                     <p className="text-[10px] text-muted-foreground font-mono truncate">
                       {c.needsReconnect
                         ? "Needs reconnect"
-                        : `${c.provider} · ${c.environment}`}
+                        : !c.isOwner && c.roleName
+                          ? `${c.provider} · ${c.roleName}`
+                          : `${c.provider} · ${c.environment}`}
                     </p>
                   </div>
                 </div>

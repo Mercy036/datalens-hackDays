@@ -7,6 +7,8 @@ import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
   enforceRowLimit,
+  quoteIdentifier,
+  validateHostedSchemaSql,
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import { getMySQLDriverOptions, getPostgresDriverOptions } from "@/src/lib/security/network";
@@ -334,6 +336,17 @@ export async function executeDashboardWidgetsBatchAction(
         };
         return null;
       }
+      if (resolved.hostedSchema) {
+        const schemaCheck = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+        if (!schemaCheck.valid) {
+          results[widget.id] = {
+            success: false,
+            rows: [],
+            error: `Blocked: ${schemaCheck.reason}`,
+          };
+          return null;
+        }
+      }
       return {
         widget,
         params: filtered.params,
@@ -355,6 +368,11 @@ export async function executeDashboardWidgetsBatchAction(
             try {
               const res = await pool.begin("read only", async (tx) => {
                 await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
+                if (resolved.hostedSchema) {
+                  await tx.unsafe(
+                    `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+                  );
+                }
                 return await tx.unsafe(safeSql, params as never[]);
               });
               const rows: Record<string, unknown>[] = JSON.parse(JSON.stringify(res));
@@ -472,6 +490,12 @@ export async function executeWidgetQueryAction(
     if (!validation.valid) {
       return { success: false, rows: [], error: `Blocked: ${validation.reason}` };
     }
+    if (resolved.hostedSchema) {
+      const schemaCheck = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+      if (!schemaCheck.valid) {
+        return { success: false, rows: [], error: `Blocked: ${schemaCheck.reason}` };
+      }
+    }
 
     const safeSql = enforceRowLimit(validation.normalizedSql, 250, resolved.dialect);
     let rows: Record<string, unknown>[] = [];
@@ -482,6 +506,11 @@ export async function executeWidgetQueryAction(
       try {
         const res = await sqlConn.begin("read only", async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
+          if (resolved.hostedSchema) {
+            await tx.unsafe(
+              `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+            );
+          }
           return await tx.unsafe(safeSql, filtered.params as never[]);
         });
         rows = JSON.parse(JSON.stringify(res));
@@ -575,6 +604,12 @@ export async function executeInlineChatSqlAction(
     if (!validation.valid) {
       return { success: false, rows: [], error: `Blocked: ${validation.reason}` };
     }
+    if (resolved.hostedSchema) {
+      const schemaCheck = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+      if (!schemaCheck.valid) {
+        return { success: false, rows: [], error: `Blocked: ${schemaCheck.reason}` };
+      }
+    }
 
     const safeSql = enforceRowLimit(validation.normalizedSql, 50, resolved.dialect);
     let rows: Record<string, unknown>[] = [];
@@ -585,6 +620,11 @@ export async function executeInlineChatSqlAction(
       try {
         const res = await sqlConn.begin("read only", async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
+          if (resolved.hostedSchema) {
+            await tx.unsafe(
+              `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+            );
+          }
           return await tx.unsafe(safeSql);
         });
         rows = JSON.parse(JSON.stringify(res));

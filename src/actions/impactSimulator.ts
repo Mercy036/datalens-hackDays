@@ -1,9 +1,7 @@
 "use server";
 
-import { getDatabaseRelations, getConnectionStringById, analyzeImpactAction } from "./db";
+import { analyzeImpactAction, getConnectionRelationsAction } from "./db";
 import { getColumnLineage } from "./graphQueries";
-
-const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI || "";
 
 export type ChangeType = "drop_table" | "drop_column" | "rename_column";
 
@@ -21,18 +19,10 @@ export type ImpactSimulationResult = {
   recommendations: string[];
 };
 
-async function resolveUri(connectionId: string, userId?: string) {
-  if (connectionId === "demo-neon-db" || !userId) return FALLBACK_URI;
-  return (await getConnectionStringById(connectionId, userId)) || FALLBACK_URI;
-}
-
-export async function getConnectionTablesAction(connectionId: string, userId?: string) {
+export async function getConnectionTablesAction(connectionId: string, _userId?: string) {
   try {
-    const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "No connection found." };
-
-    const res = await getDatabaseRelations(uri);
-    if (!res.success || !res.data) return { success: false, error: res.error };
+    const res = await getConnectionRelationsAction(connectionId);
+    if (!res.success || !res.data) return { success: false, error: res.error || "No connection found." };
 
     const schema = res.data.schema as any[];
     const tables: Record<string, string[]> = {};
@@ -55,17 +45,14 @@ export async function getConnectionTablesAction(connectionId: string, userId?: s
 
 export async function simulateSchemaChangeAction(
   connectionId: string,
-  userId: string | undefined,
+  _userId: string | undefined,
   changeType: ChangeType,
   tableName: string,
   columnName?: string,
   newName?: string
 ): Promise<{ success: boolean; data?: ImpactSimulationResult; error?: string }> {
   try {
-    const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "No connection found." };
-
-    const relRes = await getDatabaseRelations(uri);
+    const relRes = await getConnectionRelationsAction(connectionId);
     if (!relRes.success || !relRes.data) {
       return { success: false, error: relRes.error || "Could not load schema." };
     }

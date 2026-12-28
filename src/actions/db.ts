@@ -1,7 +1,7 @@
 "use server";
 
 import { db } from "../db";
-import { auditLogs, connections } from "../db/schema";
+import { auditLogs, connectionRoles, connections, workspaceMembers } from "../db/schema";
 import { revalidatePath } from "next/cache";
 import { eq, and, sql, count, ne, inArray } from "drizzle-orm";
 import {
@@ -16,11 +16,17 @@ import {
   type SafeConnectionDTO,
 } from "@/src/lib/security/connections";
 import {
+  ALL_SIDEBAR_FEATURE_KEYS,
+  type SidebarFeatureKey,
+} from "@/src/lib/security/rbac";
+import { ensureRbacSchema } from "@/src/lib/security/rbac-schema";
+import {
   DEFAULT_QUERY_TIMEOUT_MS,
   DEFAULT_ROW_LIMIT,
   enforceRowLimit,
   quoteIdentifier,
   quoteQualifiedTable,
+  validateHostedSchemaSql,
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import {
@@ -28,6 +34,7 @@ import {
   scanDatabase,
   snapshotToLegacyMetadata,
 } from "@/src/lib/intelligence/scanner";
+import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
 import {
   classifyConnectionEnvironment,
   getMySQLDriverOptions,
@@ -119,11 +126,11 @@ async function recordAuditLog(entry: {
   }
 }
 
-export async function getDatabaseMetadata(connectionString: string) {
+export async function getDatabaseMetadata(connectionString: string, schemas?: string[]) {
   const uri = connectionString?.trim();
   if (!uri) return { success: false as const, error: "Connection string is required." };
 
-  const result = await scanDatabase("ad-hoc", uri, { includePolymorphic: false });
+  const result = await scanDatabase("ad-hoc", uri, { includePolymorphic: false, schemas });
   if (!result.success) {
     return { success: false as const, error: result.error };
   }
@@ -132,11 +139,11 @@ export async function getDatabaseMetadata(connectionString: string) {
   return { success: true as const, data: { schema, counts, snapshot: result.snapshot } };
 }
 
-export async function getDatabaseRelations(uri: string) {
+export async function getDatabaseRelations(uri: string, schemas?: string[]) {
   const trimmed = uri?.trim();
   if (!trimmed) return { success: false as const, error: "Connection string is required." };
 
-  const result = await scanDatabase("ad-hoc", trimmed, { includePolymorphic: true });
+  const result = await scanDatabase("ad-hoc", trimmed, { includePolymorphic: true, schemas });
   if (!result.success) {
     return { success: false as const, error: result.error };
   }
@@ -152,7 +159,16 @@ export async function getConnectionMetadataAction(connectionId: string) {
   if (!resolved) {
     return { success: false as const, error: "Unauthorized or connection not found." };
   }
-  return getDatabaseMetadata(resolved.uri);
+  if (resolved.uri.startsWith("schema-upload://") || resolved.uri.startsWith("local-bridge://")) {
+    const stored = await loadStoredSnapshot(resolved.id);
+    if (!stored) return { success: false as const, error: "No stored schema metadata found." };
+    const { schema, counts } = snapshotToLegacyMetadata(stored);
+    return { success: true as const, data: { schema, counts, snapshot: stored } };
+  }
+  return getDatabaseMetadata(
+    resolved.uri,
+    resolved.hostedSchema ? [resolved.hostedSchema] : undefined
+  );
 }
 
 export async function getConnectionRelationsAction(connectionId: string) {
@@ -160,7 +176,56 @@ export async function getConnectionRelationsAction(connectionId: string) {
   if (!resolved) {
     return { success: false as const, error: "Unauthorized or connection not found." };
   }
-  return getDatabaseRelations(resolved.uri);
+  if (resolved.uri.startsWith("schema-upload://") || resolved.uri.startsWith("local-bridge://")) {
+    const stored = await loadStoredSnapshot(resolved.id);
+    if (!stored) return { success: false as const, error: "No stored schema metadata found." };
+    const { schema, relations } = snapshotToLegacyMetadata(stored);
+    return { success: true as const, data: { schema, relations, snapshot: stored } };
+  }
+
+  const liveRes = await getDatabaseRelations(
+    resolved.uri,
+    resolved.hostedSchema ? [resolved.hostedSchema] : undefined
+  );
+  if (!liveRes.success) return liveRes;
+
+  // Merge any inferred relationships stored in canonical snapshot (e.g. CSV/Excel inferred FKs)
+  if (!resolved.isDemo) {
+    try {
+      const stored = await loadStoredSnapshot(resolved.id);
+      if (stored && stored.relationships.length > 0) {
+        const existingKeys = new Set(
+          liveRes.data.relations.map(
+            (r) => `${r.source_table}.${r.source_column}->${r.target_table}.${r.target_column}`.toLowerCase()
+          )
+        );
+        const mergedRels = [...liveRes.data.relations];
+        for (const sr of stored.relationships) {
+          const k = `${sr.sourceTable}.${sr.sourceColumn}->${sr.targetTable}.${sr.targetColumn}`.toLowerCase();
+          if (!existingKeys.has(k)) {
+            existingKeys.add(k);
+            mergedRels.push({
+              source_schema: sr.sourceSchema,
+              source_table: sr.sourceTable,
+              source_column: sr.sourceColumn,
+              target_schema: sr.targetSchema,
+              target_table: sr.targetTable,
+              target_column: sr.targetColumn,
+              relation_type: sr.relationType,
+              constraint_name: sr.constraintName,
+            });
+          }
+        }
+        return {
+          success: true as const,
+          data: { ...liveRes.data, relations: mergedRels },
+        };
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+  return liveRes;
 }
 
 export async function getConnectionTableDetailsAction(
@@ -171,7 +236,7 @@ export async function getConnectionTableDetailsAction(
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
   }
-  return getSingleTableDetails(resolved.uri, tableName);
+  return getSingleTableDetails(resolved.uri, tableName, resolved.hostedSchema);
 }
 
 export async function getConnectionTableRowsAction(
@@ -184,7 +249,7 @@ export async function getConnectionTableRowsAction(
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
   }
-  return getTableRows(resolved.uri, tableName, page, pageSize);
+  return getTableRows(resolved.uri, tableName, page, pageSize, resolved.hostedSchema);
 }
 
 export async function getConnectionTableQualityAction(
@@ -196,7 +261,10 @@ export async function getConnectionTableQualityAction(
   if (!resolved) {
     return { success: false, error: "Unauthorized or connection not found." };
   }
-  return getTableQuality(resolved.uri, tableName, columns);
+  const hintedCols = resolved.hostedSchema
+    ? columns.map((c) => ({ ...c, table_schema: c?.table_schema ?? resolved.hostedSchema }))
+    : columns;
+  return getTableQuality(resolved.uri, tableName, hintedCols);
 }
 
 export async function getTableDetails(connectionString: string, tableName: string) {
@@ -218,7 +286,11 @@ export async function getTableDetails(connectionString: string, tableName: strin
   }
 }
 
-export async function getSingleTableDetails(connectionString: string, tableName: string) {
+export async function getSingleTableDetails(
+  connectionString: string,
+  tableName: string,
+  preferredSchema?: string | null
+) {
   const dialect = detectDialect(connectionString) ?? "postgres";
   if (dialect !== "postgres") {
     const scan = await scanDatabase("ad-hoc", connectionString);
@@ -249,7 +321,7 @@ export async function getSingleTableDetails(connectionString: string, tableName:
   const postgres = await getPostgres();
   const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const target = await resolvePostgresTarget(sqlConnection, tableName);
+    const target = await resolvePostgresTarget(sqlConnection, tableName, preferredSchema);
     const columns = await sqlConnection`
       SELECT 
           c.table_name, 
@@ -297,7 +369,8 @@ export async function getTableRows(
   connectionString: string,
   tableName: string,
   page = 1,
-  pageSize = 50
+  pageSize = 50,
+  preferredSchema?: string | null
 ) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.max(1, Math.min(200, Math.floor(Number(pageSize) || 50)));
@@ -326,7 +399,7 @@ export async function getTableRows(
   const postgres = await getPostgres();
   const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const target = await resolvePostgresTarget(sqlConnection, tableName);
+    const target = await resolvePostgresTarget(sqlConnection, tableName, preferredSchema);
     const data = await sqlConnection.unsafe(
       `SELECT * FROM ${target.quoted} LIMIT $1 OFFSET $2`,
       [safePageSize, offset]
@@ -439,17 +512,74 @@ export const saveConnection = async (values: {
 };
 
 /**
- * Returns safe connection DTOs without exposing raw or encrypted credentials.
+ * Returns safe connection DTOs (owned + joined RBAC workspaces) without exposing raw credentials.
  */
 export const getUserConnections = async (
   userId: string
 ): Promise<{ success: boolean; data?: SafeConnectionDTO[]; error?: string }> => {
   try {
-    const userConns = await db
+    await ensureRbacSchema();
+    const ownedConns = await db
       .select()
       .from(connections)
       .where(eq(connections.userId, userId));
-    return { success: true, data: userConns.map(toSafeConnectionDTO) };
+
+    const memberRows = await db
+      .select()
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.userId, userId));
+
+    const ownedSet = new Set(ownedConns.map((c) => c.id));
+    const sharedConnIds = Array.from(
+      new Set(memberRows.map((m) => m.connectionId).filter((id) => !ownedSet.has(id)))
+    );
+
+    const sharedConns =
+      sharedConnIds.length > 0
+        ? await db.select().from(connections).where(inArray(connections.id, sharedConnIds))
+        : [];
+
+    const roleRows =
+      sharedConnIds.length > 0
+        ? await db
+            .select()
+            .from(connectionRoles)
+            .where(inArray(connectionRoles.connectionId, sharedConnIds))
+        : [];
+
+    const validFeatures = new Set<string>(ALL_SIDEBAR_FEATURE_KEYS);
+    const sharedDtos: SafeConnectionDTO[] = sharedConns.map((conn) => {
+      const m = memberRows.find((r) => r.connectionId === conn.id);
+      const roleName = m?.roleName || m?.role || "Member";
+      const matchedRole =
+        (m?.roleId ? roleRows.find((r) => r.id === m.roleId) : undefined) ??
+        roleRows.find(
+          (r) =>
+            r.connectionId === conn.id &&
+            r.name.toLowerCase() === roleName.toLowerCase()
+        );
+      const allowedFeatures = conn.rbacEnabled
+        ? (Array.isArray(matchedRole?.allowedFeatures) ? matchedRole.allowedFeatures : []).filter(
+            (f): f is SidebarFeatureKey => validFeatures.has(f)
+          )
+        : [...ALL_SIDEBAR_FEATURE_KEYS];
+
+      return toSafeConnectionDTO(conn, {
+        isOwner: false,
+        roleName: matchedRole?.name ?? roleName,
+        allowedFeatures,
+      });
+    });
+
+    const ownedDtos = ownedConns.map((c) =>
+      toSafeConnectionDTO(c, {
+        isOwner: true,
+        roleName: "Owner",
+        allowedFeatures: [...ALL_SIDEBAR_FEATURE_KEYS],
+      })
+    );
+
+    return { success: true, data: [...ownedDtos, ...sharedDtos] };
   } catch (error: any) {
     return { success: false, error: error.message };
   }
@@ -457,10 +587,8 @@ export const getUserConnections = async (
 
 export const getDashboardStats = async (userId: string) => {
   try {
-    const userConns = await db
-      .select()
-      .from(connections)
-      .where(eq(connections.userId, userId));
+    const connRes = await getUserConnections(userId);
+    const userConns = connRes.success && connRes.data ? connRes.data : [];
     const connIds = userConns.map((c) => c.id);
 
     let documentedTables = 0;
@@ -483,7 +611,7 @@ export const getDashboardStats = async (userId: string) => {
     return {
       success: true,
       data: {
-        connections: userConns.map(toSafeConnectionDTO),
+        connections: userConns,
         connectionCount: userConns.length,
         documentedTables,
         providerCount: providers.length,
@@ -632,6 +760,13 @@ export async function runCustomQuery(
       return { success: false, error: `Security Policy: ${validation.reason}` };
     }
 
+    if (resolved.hostedSchema) {
+      const schemaGuard = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+      if (!schemaGuard.valid) {
+        return { success: false, error: `Security Policy: ${schemaGuard.reason}` };
+      }
+    }
+
     const maxRows = options.maxRows ?? DEFAULT_ROW_LIMIT;
     const timeoutMs = options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     const limitedSql = enforceRowLimit(validation.normalizedSql, maxRows, resolved.dialect);
@@ -642,6 +777,11 @@ export async function runCustomQuery(
       try {
         const result = await sqlConnection.begin("read only", async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+          if (resolved.hostedSchema) {
+            await tx.unsafe(
+              `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+            );
+          }
           return await tx.unsafe(limitedSql, params || []);
         });
         await recordAuditLog({
@@ -853,7 +993,11 @@ export async function getSampleRowsAction(
     const postgres = await getPostgres();
     const sqlConnection = postgres(resolved.uri, { max: 1, connect_timeout: 10 });
     try {
-      const target = await resolvePostgresTarget(sqlConnection, tableName, schemaName);
+      const target = await resolvePostgresTarget(
+        sqlConnection,
+        tableName,
+        schemaName ?? resolved.hostedSchema
+      );
       const data = await sqlConnection.unsafe(`SELECT * FROM ${target.quoted} LIMIT 2`);
       return { success: true, data: JSON.parse(JSON.stringify(data)) };
     } catch (error: any) {

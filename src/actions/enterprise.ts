@@ -16,6 +16,8 @@ import {
 import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
+  quoteIdentifier,
+  validateHostedSchemaSql,
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import { getMySQLDriverOptions, getPostgresDriverOptions } from "@/src/lib/security/network";
@@ -87,6 +89,12 @@ export async function analyzeSqlPlanAction(
     }
 
     const safeSql = validation.normalizedSql;
+    if (resolved.hostedSchema) {
+      const schemaGuard = validateHostedSchemaSql(safeSql, resolved.hostedSchema);
+      if (!schemaGuard.valid) {
+        return { success: false, error: `Blocked unsafe SQL: ${schemaGuard.reason}` };
+      }
+    }
     const snapshot = await loadSnapshotForAgent(resolved);
     let planTree = null;
     let rawExplainNote = "Estimated planner output (EXPLAIN without ANALYZE — zero rows executed or sent to AI).";
@@ -97,6 +105,11 @@ export async function analyzeSqlPlanAction(
       try {
         const res = await conn.begin("read only", async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
+          if (resolved.hostedSchema) {
+            await tx.unsafe(
+              `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+            );
+          }
           return await tx.unsafe(`EXPLAIN (FORMAT JSON) ${safeSql}`);
         });
         const firstRow = res?.[0] as Record<string, unknown> | undefined;

@@ -23,6 +23,7 @@ import {
 } from "@/src/lib/neo4j";
 import { buildGraphForInference } from "./graphBuilder";
 import { getOrGenerateBusinessReport } from "./rag";
+import { applyRbacSetupForConnection, type RbacSetupInput } from "./rbac";
 
 export type OnboardingStepStatus = {
   step: "scan" | "vault" | "persist" | "graph" | "quality" | "dictionary" | "index";
@@ -46,6 +47,7 @@ export type ConnectDatabaseInput = {
     password: string;
     database?: string;
   } | null;
+  rbac?: RbacSetupInput;
 };
 
 export type ExistingConnectionSummary = {
@@ -131,6 +133,7 @@ export type ConnectDatabaseResult =
       dialect: string;
       alreadyExists: boolean;
       usingCustomNeo4j: boolean;
+      joinSecret?: string | null;
       steps: OnboardingStepStatus[];
     }
   | {
@@ -300,6 +303,12 @@ async function connectAndInitializeDatabaseInner(
       ? "Updated existing encrypted connection."
       : "Saved encrypted credentials to vault.",
   });
+
+  let joinSecret: string | null = null;
+  if (input.rbac?.enabled) {
+    const rbacRes = await applyRbacSetupForConnection(connectionId, userId, input.rbac);
+    if (rbacRes.success) joinSecret = rbacRes.joinSecret ?? null;
+  }
 
   // 3. Persist canonical snapshot
   const persistedSnapshot = { ...snapshot, connectionId };
@@ -474,6 +483,7 @@ async function connectAndInitializeDatabaseInner(
     dialect,
     alreadyExists,
     usingCustomNeo4j: Boolean(customNeo4j),
+    joinSecret,
     steps,
   };
 }
@@ -488,6 +498,7 @@ export async function connectFromSqlSchemaAction(input: {
   ddl: string;
   dialect?: "postgres" | "mysql" | "snowflake";
   autoEnrichAi?: boolean;
+  rbac?: RbacSetupInput;
 }): Promise<ConnectDatabaseResult> {
   const steps: OnboardingStepStatus[] = [];
   try {
@@ -507,6 +518,7 @@ async function connectFromSqlSchemaActionInner(
     ddl: string;
     dialect?: "postgres" | "mysql" | "snowflake";
     autoEnrichAi?: boolean;
+    rbac?: RbacSetupInput;
   },
   steps: OnboardingStepStatus[]
 ): Promise<ConnectDatabaseResult> {
@@ -558,6 +570,12 @@ async function connectFromSqlSchemaActionInner(
     status: "ok",
     detail: "Registered schema-only workspace (zero database credentials stored).",
   });
+
+  let joinSecret: string | null = null;
+  if (input.rbac?.enabled) {
+    const rbacRes = await applyRbacSetupForConnection(connectionId, userId, input.rbac);
+    if (rbacRes.success) joinSecret = rbacRes.joinSecret ?? null;
+  }
 
   const persistRes = await persistCanonicalSnapshot(connectionId, snapshot);
   steps.push({
@@ -615,6 +633,7 @@ async function connectFromSqlSchemaActionInner(
     dialect: snapshot.dialect,
     alreadyExists: false,
     usingCustomNeo4j: false,
+    joinSecret,
     steps,
   };
 }
