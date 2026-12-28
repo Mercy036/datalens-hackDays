@@ -32,29 +32,52 @@ export function extractJsonString(raw: string): string {
   return trimmed;
 }
 
+const FORBIDDEN_ROW_KEYS = new Set([
+  "rows",
+  "sample",
+  "sampleRows",
+  "sample_rows",
+  "dataSample",
+  "data_sample",
+  "records",
+  "rawRows",
+  "raw_rows",
+]);
+
 /**
  * Guardrail enforcing DataLens AI's core privacy invariant:
  * AI documentation/reasoning payloads MUST contain structural metadata only — never raw row arrays.
+ * Recursively checks nested objects and arrays (cycle-safe, bounded depth).
  */
 export function assertNoRowLevelData(payload: Record<string, unknown>): void {
-  const forbiddenKeys = new Set([
-    "rows",
-    "sample",
-    "sampleRows",
-    "sample_rows",
-    "dataSample",
-    "data_sample",
-    "records",
-    "rawRows",
-    "raw_rows",
-  ]);
-  for (const key of Object.keys(payload)) {
-    if (forbiddenKeys.has(key)) {
-      throw new Error(
-        `Privacy Policy Violation: Attempted to send row-level key "${key}" to AI provider.`
-      );
+  const seen = new WeakSet<object>();
+
+  const inspect = (node: unknown, path: string, depth: number): void => {
+    if (!node || typeof node !== "object" || depth > 6) return;
+    if (seen.has(node as object)) return;
+    seen.add(node as object);
+
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        inspect(node[i], `${path}[${i}]`, depth + 1);
+      }
+      return;
     }
-  }
+
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (FORBIDDEN_ROW_KEYS.has(key)) {
+        const fullPath = path ? `${path}.${key}` : key;
+        throw new Error(
+          `Privacy Policy Violation: Attempted to send row-level key "${fullPath}" to AI provider.`
+        );
+      }
+      if (value && typeof value === "object") {
+        inspect(value, path ? `${path}.${key}` : key, depth + 1);
+      }
+    }
+  };
+
+  inspect(payload, "", 0);
 }
 
 function isRetryableAiError(err: unknown): boolean {

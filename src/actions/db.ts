@@ -11,10 +11,14 @@ import {
   redactUri,
 } from "@/src/lib/security/credentials";
 import {
+  DEMO_CONNECTION_ID,
+  getCurrentSessionUserId,
   resolveAuthorizedConnection,
   toSafeConnectionDTO,
   type SafeConnectionDTO,
 } from "@/src/lib/security/connections";
+import { invalidateConnectionCache } from "@/src/lib/cache/cache";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
   DEFAULT_ROW_LIMIT,
@@ -353,12 +357,21 @@ export const getDbInventory = async () => {
   }
 };
 
+async function requireMatchingSessionUser(claimedUserId?: string): Promise<string | null> {
+  const sessionUserId = await getCurrentSessionUserId();
+  if (!sessionUserId) return null;
+  if (claimedUserId && claimedUserId !== sessionUserId) return null;
+  return sessionUserId;
+}
+
 export const getConnectionStringById = async (id: string, userId: string) => {
   try {
+    const authUserId = await requireMatchingSessionUser(userId);
+    if (!authUserId) return null;
     const [conn] = await db
       .select({ tableUri: connections.tableUri })
       .from(connections)
-      .where(and(eq(connections.id, id), eq(connections.userId, userId)))
+      .where(and(eq(connections.id, id), eq(connections.userId, authUserId)))
       .limit(1);
     return conn?.tableUri ? decryptCredential(conn.tableUri) : null;
   } catch {
@@ -368,7 +381,12 @@ export const getConnectionStringById = async (id: string, userId: string) => {
 
 export const getSchemaDocumentation = async (connectionId: string, userId: string) => {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId, userId);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const authUserId = isDemo ? undefined : await requireMatchingSessionUser(userId);
+    if (!isDemo && !authUserId) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
     if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
@@ -381,13 +399,13 @@ export const getSchemaDocumentation = async (connectionId: string, userId: strin
         updatedAt: schemaKnowledge.updatedAt,
       })
       .from(schemaKnowledge)
-      .where(eq(schemaKnowledge.connectionId, connectionId))
+      .where(eq(schemaKnowledge.connectionId, resolved.id))
       .orderBy(schemaKnowledge.entityName);
 
     return { success: true, data: docs };
   } catch (error: any) {
-    console.error("Failed to fetch schema documentation:", error);
-    return { success: false, error: error.message };
+    console.error("Failed to fetch schema documentation:", redactSecretsFromText(String(error?.message || error)));
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to fetch documentation.") };
   }
 };
 
@@ -398,13 +416,16 @@ export const saveConnection = async (values: {
   uri: string;
 }) => {
   try {
+    const authUserId = await requireMatchingSessionUser(values.userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const trimmedUri = values.uri.trim();
     const fingerprint = fingerprintCredential(trimmedUri);
 
     const existingConns = await db
       .select({ id: connections.id, tableUri: connections.tableUri, uriFingerprint: connections.uriFingerprint })
       .from(connections)
-      .where(eq(connections.userId, values.userId));
+      .where(eq(connections.userId, authUserId));
 
     const match = existingConns.find((c) => {
       if (c.uriFingerprint && c.uriFingerprint === fingerprint) return true;
@@ -422,7 +443,7 @@ export const saveConnection = async (values: {
     const newId = crypto.randomUUID();
     await db.insert(connections).values({
       id: newId,
-      userId: values.userId,
+      userId: authUserId,
       name: values.name,
       provider: values.provider,
       environment,
@@ -434,7 +455,7 @@ export const saveConnection = async (values: {
     revalidatePath("/dashboard/tables");
     return { success: true, id: newId, alreadyExists: false };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to save connection.") };
   }
 };
 
@@ -445,13 +466,16 @@ export const getUserConnections = async (
   userId: string
 ): Promise<{ success: boolean; data?: SafeConnectionDTO[]; error?: string }> => {
   try {
+    const authUserId = await requireMatchingSessionUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const userConns = await db
       .select()
       .from(connections)
-      .where(eq(connections.userId, userId));
+      .where(eq(connections.userId, authUserId));
     return { success: true, data: userConns.map(toSafeConnectionDTO) };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to list connections.") };
   }
 };
 
@@ -565,17 +589,21 @@ export async function getTableQuality(
 
 export async function deleteConnection(connectionId: string, userId: string) {
   try {
+    const authUserId = await requireMatchingSessionUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const result = await db
       .delete(connections)
-      .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
+      .where(and(eq(connections.id, connectionId), eq(connections.userId, authUserId)))
       .returning({ deletedId: connections.id });
     if (result.length === 0) return { success: false, error: "Unauthorized." };
+    await invalidateConnectionCache(authUserId, connectionId);
     revalidatePath("/dashboard/connections");
     revalidatePath("/dashboard/tables");
 
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to delete connection.") };
   }
 }
 
@@ -585,15 +613,19 @@ export async function updateConnectionName(
   newName: string
 ) {
   try {
+    const authUserId = await requireMatchingSessionUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const result = await db
       .update(connections)
       .set({ name: newName, updatedAt: new Date() })
-      .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
+      .where(and(eq(connections.id, connectionId), eq(connections.userId, authUserId)))
       .returning({ updatedId: connections.id });
 
     if (result.length === 0)
       return { success: false, error: "Unauthorized or connection not found." };
 
+    await invalidateConnectionCache(authUserId, connectionId);
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/tables");
     revalidatePath("/dashboard/studio");
@@ -601,7 +633,7 @@ export async function updateConnectionName(
 
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to update connection name.") };
   }
 }
 
@@ -614,7 +646,12 @@ export async function runCustomQuery(
 ) {
   const startedAt = Date.now();
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const authUserId = isDemo ? undefined : await requireMatchingSessionUser(userId);
+    if (!isDemo && !authUserId) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
     if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
@@ -696,6 +733,7 @@ export async function runCustomQuery(
         const rows = await new Promise<any[]>((res, rej) => {
           connection.execute({
             sqlText: limitedSql,
+            binds: (params || []) as never[],
             complete: (err, _stmt, data) => (err ? rej(err) : res((data as any[]) ?? [])),
           });
         });
@@ -715,7 +753,7 @@ export async function runCustomQuery(
 
     return { success: false, error: `Unsupported dialect: ${resolved.dialect}` };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Query execution failed.") };
   }
 }
 
@@ -772,7 +810,12 @@ export async function inspectConnectionSchema(
   const safeSampleRows = Math.max(0, Math.min(10, Math.floor(sampleRows)));
 
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const authUserId = isDemo ? undefined : await requireMatchingSessionUser(userId);
+    if (!isDemo && !authUserId) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
     if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
@@ -846,7 +889,10 @@ export async function getSampleRowsAction(
   userId?: string,
   schemaName?: string
 ) {
-  const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+  const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+  const authUserId = isDemo ? undefined : await requireMatchingSessionUser(userId);
+  if (!isDemo && !authUserId) return { success: false, error: "Unauthorized or connection not found." };
+  const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
   if (!resolved) return { success: false, error: "Unauthorized or connection not found." };
 
   if (resolved.dialect === "postgres") {

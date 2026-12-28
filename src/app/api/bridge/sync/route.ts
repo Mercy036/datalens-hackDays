@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { db } from "@/src/db";
@@ -7,8 +7,10 @@ import { bridgeSessions, connections } from "@/src/db/schema";
 import { assertNoRowLevelData } from "@/src/lib/intelligence/ai";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { indexKnowledgeForConnection } from "@/src/lib/intelligence/retrieval";
 import { DatabaseSnapshotSchema } from "@/src/lib/intelligence/types";
+import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 import { encryptCredential, fingerprintCredential } from "@/src/lib/security/credentials";
 
 function hashToken(token: string): string {
@@ -45,12 +47,12 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const rawSnapshot = body?.snapshot;
-    if (!rawSnapshot) {
-      return NextResponse.json({ error: "snapshot payload is required." }, { status: 400 });
+    if (!rawSnapshot || typeof rawSnapshot !== "object" || Array.isArray(rawSnapshot)) {
+      return NextResponse.json({ error: "snapshot payload must be a JSON object." }, { status: 400 });
     }
 
     // Strict Zero-Row Privacy + canonical contract enforcement
-    assertNoRowLevelData(rawSnapshot);
+    assertNoRowLevelData(rawSnapshot as Record<string, unknown>);
     const parsed = DatabaseSnapshotSchema.safeParse(rawSnapshot);
     if (!parsed.success) {
       return NextResponse.json(
@@ -67,7 +69,23 @@ export async function POST(req: Request) {
       (snapshot.databaseName || sessionRow.connectionName).toLowerCase().replace(/\s+/g, "_")
     )}`;
 
-    if (!sessionRow.connectionId) {
+    if (sessionRow.connectionId) {
+      const [existing] = await db
+        .select({ id: connections.id })
+        .from(connections)
+        .where(and(eq(connections.id, sessionRow.connectionId), eq(connections.userId, sessionRow.userId)))
+        .limit(1);
+      if (!existing) {
+        return NextResponse.json(
+          { error: "Associated connection was revoked or deleted. Create a new bridge session." },
+          { status: 409 }
+        );
+      }
+      await db
+        .update(connections)
+        .set({ lastScannedAt: now, updatedAt: now })
+        .where(and(eq(connections.id, connectionId), eq(connections.userId, sessionRow.userId)));
+    } else {
       await db.insert(connections).values({
         id: connectionId,
         userId: sessionRow.userId,
@@ -78,11 +96,6 @@ export async function POST(req: Request) {
         uriFingerprint: fingerprintCredential(`bridge:${sessionRow.userId}:${snapshot.databaseName || snapshot.snapshotHash}`),
         description: "Synced securely via DataLens Local Bridge (DB credentials stay on your machine).",
       });
-    } else {
-      await db
-        .update(connections)
-        .set({ lastScannedAt: now, updatedAt: now })
-        .where(eq(connections.id, connectionId));
     }
 
     const persistedSnapshot = { ...snapshot, connectionId };
@@ -113,6 +126,7 @@ export async function POST(req: Request) {
       })
       .where(eq(bridgeSessions.id, sessionRow.id));
 
+    await invalidateConnectionCache(sessionRow.userId, connectionId);
     revalidatePath("/dashboard");
     revalidatePath(`/dashboard/tables/${connectionId}`);
 
@@ -128,7 +142,7 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Bridge sync failed." },
+      { error: redactSecretsFromText(err instanceof Error ? err.message : "Bridge sync failed.") },
       { status: 500 }
     );
   }

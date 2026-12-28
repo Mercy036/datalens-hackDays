@@ -81,7 +81,10 @@ export type SqlValidationResult = {
  * Strips SQL single-line comments, block comments, and string literal contents
  * so keyword/statement checks cannot be fooled by obfuscation or false-positives inside strings.
  */
-export function stripSqlLiteralsAndComments(sql: string): string {
+export function stripSqlLiteralsAndComments(
+  sql: string,
+  dialect: DbDialect = "postgres"
+): string {
   let out = "";
   let i = 0;
   const len = sql.length;
@@ -92,6 +95,13 @@ export function stripSqlLiteralsAndComments(sql: string): string {
 
     // Single-line comment --
     if (ch === "-" && next === "-") {
+      while (i < len && sql[i] !== "\n") i++;
+      out += " ";
+      continue;
+    }
+
+    // MySQL single-line comment #
+    if (dialect === "mysql" && ch === "#") {
       while (i < len && sql[i] !== "\n") i++;
       out += " ";
       continue;
@@ -197,7 +207,7 @@ export function validateReadOnlySql(
   }
 
   const trimmed = sql.trim();
-  const stripped = stripSqlLiteralsAndComments(trimmed).trim();
+  const stripped = stripSqlLiteralsAndComments(trimmed, dialect).trim();
 
   if (!stripped) {
     return { valid: false, reason: "SQL query contains only comments.", normalizedSql: "", warnings };
@@ -282,7 +292,7 @@ export function enforceRowLimit(
 ): string {
   const safeLimit = Math.max(1, Math.min(Math.floor(maxRows), MAX_ROW_LIMIT));
   const clean = sql.trim().replace(/;\s*$/, "").trim();
-  const stripped = stripSqlLiteralsAndComments(clean).trim().replace(/;\s*$/, "").trim();
+  const stripped = stripSqlLiteralsAndComments(clean, dialect).trim().replace(/;\s*$/, "").trim();
   const firstWord = stripped.match(/^([A-Za-z]+)/)?.[1]?.toUpperCase();
 
   // Do not wrap SHOW / DESCRIBE / EXPLAIN

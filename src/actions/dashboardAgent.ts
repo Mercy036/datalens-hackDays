@@ -27,6 +27,7 @@ import {
   type SavedDashboardDTO,
 } from "@/src/lib/intelligence/dashboard-types";
 import { loadSnapshotForAgent } from "@/src/lib/intelligence/chat-agent";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import {
   getCachedValue,
   hashCachePayload,
@@ -439,8 +440,12 @@ export async function executeDashboardWidgetsBatchAction(
       try {
         await Promise.all(
           prepared.map(async ({ widget, params, safeSql, cacheKey }) => {
+            const conn = await pool.getConnection();
             try {
-              const [res] = await pool.execute(safeSql, params as never[]);
+              await conn.execute(`SET SESSION MAX_EXECUTION_TIME = ${Math.floor(DEFAULT_QUERY_TIMEOUT_MS)}`).catch(() => {});
+              await conn.query("START TRANSACTION READ ONLY").catch(() => {});
+              const [res] = await conn.execute(safeSql, params as never[]);
+              await conn.query("ROLLBACK").catch(() => {});
               const rows: Record<string, unknown>[] = JSON.parse(JSON.stringify(res));
               const stats = computeChartStats(rows, widget.xKey, widget.yKey);
               const payload: WidgetExecutionResult = { success: true, rows, stats, appliedSql: safeSql };
@@ -449,12 +454,15 @@ export async function executeDashboardWidgetsBatchAction(
                 setCachedValue(resolved.userId, resolved.id, "widget", cacheKey, payload, ttlSeconds)
               );
             } catch (err: unknown) {
+              await conn.query("ROLLBACK").catch(() => {});
               results[widget.id] = {
                 success: false,
                 rows: [],
                 appliedSql: safeSql,
-                error: err instanceof Error ? err.message : String(err),
+                error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
               };
+            } finally {
+              conn.release();
             }
           })
         );
@@ -557,7 +565,10 @@ export async function executeWidgetQueryAction(
       const mysql = await getMySQL();
       const conn = await mysql.createConnection(getMySQLDriverOptions(resolved.uri, 10_000));
       try {
+        await conn.execute(`SET SESSION MAX_EXECUTION_TIME = ${Math.floor(DEFAULT_QUERY_TIMEOUT_MS)}`).catch(() => {});
+        await conn.query("START TRANSACTION READ ONLY").catch(() => {});
         const [res] = await conn.execute(safeSql, filtered.params as never[]);
+        await conn.query("ROLLBACK").catch(() => {});
         rows = JSON.parse(JSON.stringify(res));
       } finally {
         await conn.end();
@@ -595,7 +606,7 @@ export async function executeWidgetQueryAction(
     return {
       success: false,
       rows: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -660,7 +671,10 @@ export async function executeInlineChatSqlAction(
       const mysql = await getMySQL();
       const conn = await mysql.createConnection(getMySQLDriverOptions(resolved.uri, 10_000));
       try {
+        await conn.execute(`SET SESSION MAX_EXECUTION_TIME = ${Math.floor(DEFAULT_QUERY_TIMEOUT_MS)}`).catch(() => {});
+        await conn.query("START TRANSACTION READ ONLY").catch(() => {});
         const [res] = await conn.execute(safeSql);
+        await conn.query("ROLLBACK").catch(() => {});
         rows = JSON.parse(JSON.stringify(res));
       } finally {
         await conn.end();
@@ -702,7 +716,7 @@ export async function executeInlineChatSqlAction(
       success: false,
       rows: [],
       durationMs: Date.now() - started,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
     };
   }
 }
