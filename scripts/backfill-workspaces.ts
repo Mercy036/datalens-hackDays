@@ -18,14 +18,14 @@ import * as dotenv from "dotenv";
 dotenv.config({ path: ".env" });
 
 import { and, eq, isNull } from "drizzle-orm";
-import { db } from "../src/db";
-import { connections } from "../src/db/schema";
-import {
-  ensurePersonalWorkspace,
-  planBackfillConnections,
-} from "../src/lib/security/workspaces";
 
 async function main() {
+  const { db } = await import("../src/db");
+  const { connections } = await import("../src/db/schema");
+  const { ensurePersonalWorkspace, planBackfillConnections } = await import(
+    "../src/lib/security/workspaces"
+  );
+
   const dryRun = process.argv.includes("--dry-run");
   const rows = await db
     .select({

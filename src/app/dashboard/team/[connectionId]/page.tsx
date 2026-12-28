@@ -10,7 +10,7 @@ import {
   toggleDocCommentResolvedAction,
   updateWorkspaceMemberRoleAction,
 } from "@/src/actions/enterprise";
-import { ALL_WORKSPACE_ROLES, type WorkspaceRole } from "@/src/lib/security/rbac";
+import { ASSIGNABLE_WORKSPACE_ROLES, type WorkspaceRole } from "@/src/lib/security/rbac";
 import { authClient } from "@/src/components/landing/auth";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
@@ -80,13 +80,20 @@ export default function TeamCollaborationPage({
     load();
   };
 
+  const canManageTeam = Boolean(data?.canManageTeam);
+
   return (
     <DashboardLayout>
       <div className="space-y-6">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl font-semibold tracking-tight">Team &amp; Governance</h1>
             <InfoTip label="Manage workspace role-based access (RBAC), schema discussion threads, and credential-redacted audit trails." />
+            {data?.workspaceName && (
+              <span className="inline-flex items-center rounded-md border border-border/70 bg-secondary/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                {data.workspaceName} · Your role: <span className="capitalize ml-1 text-foreground">{data.currentUserRole}</span>
+              </span>
+            )}
           </div>
           <p className="text-sm text-muted-foreground mt-0.5">
             Role-based access permissions, collaborative table/column comments, and credential-scrubbed audit history.
@@ -120,72 +127,97 @@ export default function TeamCollaborationPage({
           <div className="py-20 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
         ) : tab === "members" ? (
           <div className="space-y-4">
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-200">
-              Adding new team members is temporarily disabled while Workspace RBAC is being rolled out. Existing connections remain strictly private to their owner.
-            </div>
-            <form onSubmit={handleInvite} className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col sm:flex-row gap-2 opacity-60">
-              <Input
-                type="email"
-                disabled
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                placeholder="teammate@company.com (disabled until Workspace RBAC ships)"
-                className="h-9 text-xs flex-1"
-              />
-              <select
-                value={inviteRole}
-                disabled
-                onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
-                className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs capitalize"
-              >
-                {ALL_WORKSPACE_ROLES.map((r) => (
-                  <option key={r} value={r}>{r}</option>
-                ))}
-              </select>
-              <Button type="submit" size="sm" disabled className="h-9 gap-1.5 rounded-lg shrink-0">
-                <UserPlus className="w-3.5 h-3.5" /> Add Member
-              </Button>
-            </form>
+            {canManageTeam ? (
+              <form onSubmit={handleInvite} className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col sm:flex-row gap-2">
+                <Input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="teammate@company.com (existing DataLens account)"
+                  className="h-9 text-xs flex-1"
+                />
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
+                  className="h-9 rounded-lg border border-border bg-background px-2.5 text-xs capitalize"
+                >
+                  {ASSIGNABLE_WORKSPACE_ROLES.map((r) => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+                <Button type="submit" size="sm" className="h-9 gap-1.5 rounded-lg shrink-0">
+                  <UserPlus className="w-3.5 h-3.5" /> Add Member
+                </Button>
+              </form>
+            ) : (
+              <div className="rounded-xl border border-border/70 bg-secondary/30 px-4 py-3 text-xs text-muted-foreground">
+                Only workspace <span className="text-foreground font-medium">owners</span> and <span className="text-foreground font-medium">admins</span> can invite, update, or remove members.
+              </div>
+            )}
 
             <div className="rounded-xl border border-border/70 bg-card/60 divide-y divide-border/50">
               {(data?.members ?? []).length === 0 ? (
-                <p className="py-10 text-center text-xs text-muted-foreground">No additional workspace members added yet.</p>
+                <p className="py-10 text-center text-xs text-muted-foreground">No workspace members found yet.</p>
               ) : (
                 data!.members.map((m) => (
                   <div key={m.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                     <div>
                       <p className="font-medium flex items-center gap-1.5">
                         <Shield className="w-3.5 h-3.5 text-muted-foreground" />
-                        {m.email}
+                        {m.name ? `${m.name} ` : ""}
+                        <span className={m.name ? "text-muted-foreground font-normal" : ""}>{m.email}</span>
+                        {m.isOwner && (
+                          <span className="ml-1 inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                            Owner
+                          </span>
+                        )}
                       </p>
                       <p className="text-[10px] text-muted-foreground mt-0.5">
                         Permissions: {m.permissions.join(", ")}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <select
-                        value={m.role}
-                        onChange={async (e) => {
-                          await updateWorkspaceMemberRoleAction(decodedId, m.id, e.target.value as WorkspaceRole);
-                          toast.success("Role updated.");
-                          load();
-                        }}
-                        className="h-8 rounded-md border border-border bg-background px-2 text-xs capitalize"
-                      >
-                        {ALL_WORKSPACE_ROLES.map((r) => (
-                          <option key={r} value={r}>{r}</option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await removeWorkspaceMemberAction(decodedId, m.id);
-                          load();
-                        }}
-                        className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {m.isOwner || !canManageTeam ? (
+                        <span className="inline-flex h-8 items-center rounded-md border border-border/60 bg-secondary/40 px-2.5 text-xs capitalize text-muted-foreground">
+                          {m.role}
+                        </span>
+                      ) : (
+                        <>
+                          <select
+                            value={m.role}
+                            onChange={async (e) => {
+                              const res = await updateWorkspaceMemberRoleAction(decodedId, m.id, e.target.value as WorkspaceRole);
+                              if (!res.success) {
+                                toast.error(res.error || "Failed to update role.");
+                                return;
+                              }
+                              toast.success("Role updated.");
+                              load();
+                            }}
+                            className="h-8 rounded-md border border-border bg-background px-2 text-xs capitalize"
+                          >
+                            {ASSIGNABLE_WORKSPACE_ROLES.map((r) => (
+                              <option key={r} value={r}>{r}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await removeWorkspaceMemberAction(decodedId, m.id);
+                              if (!res.success) {
+                                toast.error(res.error || "Failed to remove member.");
+                                return;
+                              }
+                              toast.success("Member removed.");
+                              load();
+                            }}
+                            className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 ))

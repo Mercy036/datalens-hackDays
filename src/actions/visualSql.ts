@@ -7,7 +7,9 @@ import { databaseUnderstandings, glossaryTerms } from "@/src/db/schema";
 import { runCustomQuery } from "@/src/actions/db";
 import { listSavedQueries, type SavedQuery } from "@/src/actions/savedQueries";
 import {
+  DEMO_CONNECTION_ID,
   getCurrentSessionUserId,
+  requireWorkspacePermission,
   resolveAuthorizedConnection,
 } from "@/src/lib/security/connections";
 import { loadSnapshotForAgent } from "@/src/lib/intelligence/chat-agent";
@@ -161,9 +163,12 @@ export async function executeVisualQueryAction(
 }> {
   const startedAt = Date.now();
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const resolved = isDemo
+      ? await resolveAuthorizedConnection(connectionId)
+      : await requireWorkspacePermission(connectionId, "execute_sql");
     if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
+      return { success: false, error: "Unauthorized or insufficient role to execute SQL." };
     }
 
     if (

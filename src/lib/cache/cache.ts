@@ -44,24 +44,37 @@ export function hashCachePayload(input: unknown): string {
 }
 
 /**
- * Strict tenant-isolated cache key scoped per user AND per connection.
+ * Strict tenant-isolated cache key scoped per user, connection, and optional workspace.
  */
 export function buildScopedCacheKey(
   userId: string | null | undefined,
   connectionId: string,
   version: number,
   namespace: string,
-  identifier: string
+  identifier: string,
+  workspaceId?: string | null
 ): string {
   const safeUser = (userId || "demo").replace(/[^a-zA-Z0-9_-]/g, "_");
   const safeConn = connectionId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const safeNs = namespace.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (workspaceId) {
+    const safeWs = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return `dl:v2:w:${safeWs}:u:${safeUser}:c:${safeConn}:ep:${version}:${safeNs}:${identifier}`;
+  }
   return `dl:v1:u:${safeUser}:c:${safeConn}:ep:${version}:${safeNs}:${identifier}`;
 }
 
-function buildVersionKey(userId: string | null | undefined, connectionId: string): string {
+function buildVersionKey(
+  userId: string | null | undefined,
+  connectionId: string,
+  workspaceId?: string | null
+): string {
   const safeUser = (userId || "demo").replace(/[^a-zA-Z0-9_-]/g, "_");
   const safeConn = connectionId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (workspaceId) {
+    const safeWs = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return `dl:v2:ver:w:${safeWs}:u:${safeUser}:c:${safeConn}`;
+  }
   return `dl:v1:ver:u:${safeUser}:c:${safeConn}`;
 }
 
@@ -93,23 +106,28 @@ function l1Set(key: string, value: string, ttlSeconds: number): void {
   }
 }
 
-function getConnectionEpoch(userId: string | null | undefined, connectionId: string): number {
-  const vKey = buildVersionKey(userId, connectionId);
+function getConnectionEpoch(
+  userId: string | null | undefined,
+  connectionId: string,
+  workspaceId?: string | null
+): number {
+  const vKey = buildVersionKey(userId, connectionId, workspaceId);
   return getVersionMemo().get(vKey) ?? 1;
 }
 
 /**
- * Reads a JSON value from the bounded per-user, per-connection local LRU cache.
+ * Reads a JSON value from the bounded per-user, per-connection (and optional workspace) local LRU cache.
  */
 export async function getCachedValue<T>(
   userId: string | null | undefined,
   connectionId: string,
   namespace: string,
   identifier: string,
-  _ttlSeconds: number = DEFAULT_TTL_SECONDS
+  _ttlSeconds: number = DEFAULT_TTL_SECONDS,
+  workspaceId?: string | null
 ): Promise<{ hit: true; data: T; source: "l1" } | { hit: false }> {
-  const epoch = getConnectionEpoch(userId, connectionId);
-  const key = buildScopedCacheKey(userId, connectionId, epoch, namespace, identifier);
+  const epoch = getConnectionEpoch(userId, connectionId, workspaceId);
+  const key = buildScopedCacheKey(userId, connectionId, epoch, namespace, identifier, workspaceId);
 
   const l1 = l1Get(key);
   if (l1 !== null) {
@@ -124,7 +142,7 @@ export async function getCachedValue<T>(
 }
 
 /**
- * Writes a JSON value into the bounded per-user, per-connection local LRU cache.
+ * Writes a JSON value into the bounded per-user, per-connection (and optional workspace) local LRU cache.
  */
 export async function setCachedValue<T>(
   userId: string | null | undefined,
@@ -132,10 +150,11 @@ export async function setCachedValue<T>(
   namespace: string,
   identifier: string,
   value: T,
-  ttlSeconds: number = DEFAULT_TTL_SECONDS
+  ttlSeconds: number = DEFAULT_TTL_SECONDS,
+  workspaceId?: string | null
 ): Promise<void> {
-  const epoch = getConnectionEpoch(userId, connectionId);
-  const key = buildScopedCacheKey(userId, connectionId, epoch, namespace, identifier);
+  const epoch = getConnectionEpoch(userId, connectionId, workspaceId);
+  const key = buildScopedCacheKey(userId, connectionId, epoch, namespace, identifier, workspaceId);
   let serialized: string;
   try {
     serialized = JSON.stringify(value);
@@ -151,23 +170,32 @@ export async function setCachedValue<T>(
 
 /**
  * O(1) invalidation for every cached chart, dashboard, and schema entry belonging
- * to a single (userId, connectionId) pair in the local LRU cache.
+ * to a single (userId, connectionId) pair (and optional workspaceId scope) in the local LRU cache.
  */
 export async function invalidateConnectionCache(
   userId: string | null | undefined,
-  connectionId: string
+  connectionId: string,
+  workspaceId?: string | null
 ): Promise<void> {
   const safeUser = (userId || "demo").replace(/[^a-zA-Z0-9_-]/g, "_");
   const safeConn = connectionId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const prefix = `dl:v1:u:${safeUser}:c:${safeConn}:`;
+  const safeWs = workspaceId ? workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_") : null;
+  const legacyPrefix = `dl:v1:u:${safeUser}:c:${safeConn}:`;
+  const wsPrefix = safeWs ? `dl:v2:w:${safeWs}:u:${safeUser}:c:${safeConn}:` : null;
   const store = getL1Store();
   for (const key of store.keys()) {
-    if (key.startsWith(prefix)) store.delete(key);
+    if (key.startsWith(legacyPrefix) || (wsPrefix && key.startsWith(wsPrefix))) {
+      store.delete(key);
+    }
   }
 
-  const vKey = buildVersionKey(userId, connectionId);
   const memo = getVersionMemo();
+  const vKey = buildVersionKey(userId, connectionId);
   memo.set(vKey, (memo.get(vKey) ?? 1) + 1);
+  if (workspaceId) {
+    const wsVKey = buildVersionKey(userId, connectionId, workspaceId);
+    memo.set(wsVKey, (memo.get(wsVKey) ?? 1) + 1);
+  }
 }
 
 /**

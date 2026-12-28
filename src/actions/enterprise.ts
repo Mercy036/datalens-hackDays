@@ -1,6 +1,6 @@
 "use server";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/src/db";
 import {
@@ -11,19 +11,29 @@ import {
   glossaryTerms,
   metrics,
   savedQueries,
-  workspaceMembers,
+  user,
+  workspaceMemberships,
+  workspaces,
 } from "@/src/db/schema";
 import { headers } from "next/headers";
 import { auth } from "@/src/lib/auth-server";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  getCurrentSessionUserId,
+  requireWorkspacePermission,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
+import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import { getMySQLDriverOptions, getPostgresDriverOptions } from "@/src/lib/security/network";
 import {
-  ALL_WORKSPACE_ROLES,
+  ASSIGNABLE_WORKSPACE_ROLES,
   getPermissionsForRole,
+  hasPermission,
+  normalizeWorkspaceRole,
+  type AssignableWorkspaceRole,
   type WorkspaceRole,
 } from "@/src/lib/security/rbac";
 import { loadSnapshotForAgent } from "@/src/lib/intelligence/chat-agent";
@@ -236,8 +246,8 @@ export async function upsertMetricAction(input: {
   status?: "draft" | "approved" | "deprecated";
 }): Promise<{ success: boolean; data?: MetricDTO; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(input.connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    const resolved = await requireWorkspacePermission(input.connectionId, "manage_metrics");
+    if (!resolved) return { success: false, error: "Unauthorized or insufficient role to manage metrics." };
     if (!input.name.trim() || !input.formulaSql.trim()) {
       return { success: false, error: "Metric name and SQL formula are required." };
     }
@@ -314,8 +324,8 @@ export async function upsertMetricAction(input: {
 
 export async function deleteMetricAction(connectionId: string, metricId: string) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    const resolved = await requireWorkspacePermission(connectionId, "manage_metrics");
+    if (!resolved) return { success: false, error: "Unauthorized or insufficient role to delete metrics." };
     await db
       .delete(metrics)
       .where(and(eq(metrics.id, metricId), eq(metrics.connectionId, resolved.id)));
@@ -521,11 +531,18 @@ export async function listEvaluationHistoryAction(connectionId: string): Promise
 export async function getWorkspaceCollaborationAction(connectionId: string): Promise<{
   success: boolean;
   data?: {
+    workspaceId: string | null;
+    workspaceName: string;
+    currentUserRole: WorkspaceRole;
+    canManageTeam: boolean;
     members: Array<{
       id: string;
+      userId: string;
       email: string;
+      name: string;
       role: WorkspaceRole;
       permissions: string[];
+      isOwner: boolean;
       createdAt: string;
     }>;
     comments: Array<{
@@ -551,22 +568,71 @@ export async function getWorkspaceCollaborationAction(connectionId: string): Pro
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved) return { success: false, error: "Unauthorized." };
 
-    const [memberRows, commentRows, auditRows] = await Promise.all([
-      db.select().from(workspaceMembers).where(eq(workspaceMembers.connectionId, resolved.id)).orderBy(desc(workspaceMembers.createdAt)),
-      db.select().from(docComments).where(eq(docComments.connectionId, resolved.id)).orderBy(desc(docComments.createdAt)).limit(50),
-      db.select().from(auditLogs).where(eq(auditLogs.connectionId, resolved.id)).orderBy(desc(auditLogs.createdAt)).limit(50),
+    let workspaceId = resolved.workspaceId;
+    if (!workspaceId && !resolved.isDemo && resolved.userId) {
+      workspaceId = (await ensurePersonalWorkspace(resolved.userId)).workspaceId;
+    }
+
+    const currentUserRole: WorkspaceRole = resolved.workspaceRole ?? "viewer";
+    const canManageTeam = !resolved.isDemo && hasPermission(currentUserRole, "manage_team");
+
+    const [wsRow, memberRows, commentRows, auditRows] = await Promise.all([
+      workspaceId
+        ? db
+            .select({ id: workspaces.id, name: workspaces.name, createdBy: workspaces.createdBy })
+            .from(workspaces)
+            .where(eq(workspaces.id, workspaceId))
+            .limit(1)
+        : Promise.resolve([]),
+      workspaceId
+        ? db
+            .select({
+              id: workspaceMemberships.id,
+              userId: workspaceMemberships.userId,
+              role: workspaceMemberships.role,
+              createdAt: workspaceMemberships.createdAt,
+              email: user.email,
+              name: user.name,
+            })
+            .from(workspaceMemberships)
+            .innerJoin(user, eq(workspaceMemberships.userId, user.id))
+            .where(eq(workspaceMemberships.workspaceId, workspaceId))
+            .orderBy(desc(workspaceMemberships.createdAt))
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(docComments)
+        .where(eq(docComments.connectionId, resolved.id))
+        .orderBy(desc(docComments.createdAt))
+        .limit(50),
+      db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.connectionId, resolved.id))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(50),
     ]);
+
+    const ws = wsRow[0] ?? null;
 
     return {
       success: true,
       data: {
+        workspaceId,
+        workspaceName: ws?.name ?? "Personal Workspace",
+        currentUserRole,
+        canManageTeam,
         members: memberRows.map((m) => {
-          const role = (ALL_WORKSPACE_ROLES.includes(m.role as WorkspaceRole) ? m.role : "viewer") as WorkspaceRole;
+          const role = normalizeWorkspaceRole(m.role);
+          const isOwner = role === "owner" || (ws?.createdBy ? m.userId === ws.createdBy : false);
           return {
             id: m.id,
+            userId: m.userId,
             email: m.email,
+            name: m.name,
             role,
             permissions: getPermissionsForRole(role),
+            isOwner,
             createdAt: m.createdAt.toISOString(),
           };
         }),
@@ -597,15 +663,90 @@ export async function getWorkspaceCollaborationAction(connectionId: string): Pro
 }
 
 export async function addWorkspaceMemberAction(
-  _connectionId: string,
-  _email: string,
-  _role: WorkspaceRole
+  connectionId: string,
+  email: string,
+  role: WorkspaceRole
 ) {
-  return {
-    success: false,
-    error:
-      "Adding team members is temporarily disabled until Workspace RBAC is enabled in the next release.",
-  };
+  try {
+    const inviterId = await getCurrentSessionUserId();
+    if (!inviterId) return { success: false, error: "Unauthorized." };
+
+    const resolved = await requireWorkspacePermission(connectionId, "manage_team", inviterId);
+    if (!resolved || !resolved.workspaceId) {
+      return {
+        success: false,
+        error: "Unauthorized. Only workspace owners and admins can invite members.",
+      };
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes("@")) {
+      return { success: false, error: "Please enter a valid email address." };
+    }
+
+    const safeRole: AssignableWorkspaceRole = (
+      ASSIGNABLE_WORKSPACE_ROLES as readonly string[]
+    ).includes(role)
+      ? (role as AssignableWorkspaceRole)
+      : "viewer";
+
+    const [targetUser] = await db
+      .select({ id: user.id, email: user.email, name: user.name })
+      .from(user)
+      .where(sql`LOWER(${user.email}) = ${normalizedEmail}`)
+      .limit(1);
+
+    if (!targetUser) {
+      return {
+        success: false,
+        error: "No DataLens account found for that email. Ask your teammate to sign in once first.",
+      };
+    }
+
+    const [existing] = await db
+      .select({ id: workspaceMemberships.id, role: workspaceMemberships.role })
+      .from(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.workspaceId, resolved.workspaceId),
+          eq(workspaceMemberships.userId, targetUser.id)
+        )
+      )
+      .limit(1);
+
+    if (existing) {
+      if (existing.role === "owner") {
+        return { success: false, error: "The workspace owner already has full access." };
+      }
+      await db
+        .update(workspaceMemberships)
+        .set({ role: safeRole, updatedAt: new Date() })
+        .where(eq(workspaceMemberships.id, existing.id));
+    } else {
+      await db.insert(workspaceMemberships).values({
+        id: crypto.randomUUID(),
+        workspaceId: resolved.workspaceId,
+        userId: targetUser.id,
+        role: safeRole,
+        invitedBy: inviterId,
+      });
+    }
+
+    await writeAudit({
+      userId: inviterId,
+      connectionId: resolved.id,
+      action: "workspace_member_added",
+      details: { targetUserId: targetUser.id, email: targetUser.email, role: safeRole },
+    });
+
+    revalidatePath(`/dashboard/team/${connectionId}`);
+    return { success: true };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
+    };
+  }
 }
 
 export async function updateWorkspaceMemberRoleAction(
@@ -614,21 +755,58 @@ export async function updateWorkspaceMemberRoleAction(
   role: WorkspaceRole
 ) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved || resolved.isDemo || !resolved.userId) {
-      return { success: false, error: "Unauthorized. Only the connection owner can manage roles." };
+    const actorId = await getCurrentSessionUserId();
+    if (!actorId) return { success: false, error: "Unauthorized." };
+
+    const resolved = await requireWorkspacePermission(connectionId, "manage_team", actorId);
+    if (!resolved || !resolved.workspaceId) {
+      return {
+        success: false,
+        error: "Unauthorized. Only workspace owners and admins can manage roles.",
+      };
     }
-    const safeRole: WorkspaceRole = ALL_WORKSPACE_ROLES.includes(role) ? role : "viewer";
+
+    const safeRole: AssignableWorkspaceRole = (
+      ASSIGNABLE_WORKSPACE_ROLES as readonly string[]
+    ).includes(role)
+      ? (role as AssignableWorkspaceRole)
+      : "viewer";
+
+    const [target] = await db
+      .select({ id: workspaceMemberships.id, role: workspaceMemberships.role, userId: workspaceMemberships.userId })
+      .from(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.id, memberId),
+          eq(workspaceMemberships.workspaceId, resolved.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return { success: false, error: "Workspace member not found." };
+    }
+    if (target.role === "owner") {
+      return { success: false, error: "The workspace owner's role cannot be changed." };
+    }
+
     await db
-      .update(workspaceMembers)
+      .update(workspaceMemberships)
       .set({ role: safeRole, updatedAt: new Date() })
-      .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.connectionId, resolved.id)));
+      .where(
+        and(
+          eq(workspaceMemberships.id, memberId),
+          eq(workspaceMemberships.workspaceId, resolved.workspaceId)
+        )
+      );
+
     await writeAudit({
-      userId: resolved.userId,
+      userId: actorId,
       connectionId: resolved.id,
       action: "workspace_role_updated",
-      details: { role: safeRole },
+      details: { targetUserId: target.userId, role: safeRole },
     });
+    revalidatePath(`/dashboard/team/${connectionId}`);
     return { success: true };
   } catch (err: unknown) {
     return { success: false, error: redactSecretsFromText(err instanceof Error ? err.message : String(err)) };
@@ -637,13 +815,51 @@ export async function updateWorkspaceMemberRoleAction(
 
 export async function removeWorkspaceMemberAction(connectionId: string, memberId: string) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved || resolved.isDemo || !resolved.userId) {
-      return { success: false, error: "Unauthorized. Only the connection owner can remove members." };
+    const actorId = await getCurrentSessionUserId();
+    if (!actorId) return { success: false, error: "Unauthorized." };
+
+    const resolved = await requireWorkspacePermission(connectionId, "manage_team", actorId);
+    if (!resolved || !resolved.workspaceId) {
+      return {
+        success: false,
+        error: "Unauthorized. Only workspace owners and admins can remove members.",
+      };
     }
+
+    const [target] = await db
+      .select({ id: workspaceMemberships.id, role: workspaceMemberships.role, userId: workspaceMemberships.userId })
+      .from(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.id, memberId),
+          eq(workspaceMemberships.workspaceId, resolved.workspaceId)
+        )
+      )
+      .limit(1);
+
+    if (!target) {
+      return { success: false, error: "Workspace member not found." };
+    }
+    if (target.role === "owner") {
+      return { success: false, error: "The workspace owner cannot be removed." };
+    }
+
     await db
-      .delete(workspaceMembers)
-      .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.connectionId, resolved.id)));
+      .delete(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.id, memberId),
+          eq(workspaceMemberships.workspaceId, resolved.workspaceId)
+        )
+      );
+
+    await writeAudit({
+      userId: actorId,
+      connectionId: resolved.id,
+      action: "workspace_member_removed",
+      details: { targetUserId: target.userId },
+    });
+    revalidatePath(`/dashboard/team/${connectionId}`);
     return { success: true };
   } catch (err: unknown) {
     return { success: false, error: redactSecretsFromText(err instanceof Error ? err.message : String(err)) };
@@ -658,8 +874,8 @@ export async function addDocCommentAction(input: {
   body: string;
 }) {
   try {
-    const resolved = await resolveAuthorizedConnection(input.connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    const resolved = await requireWorkspacePermission(input.connectionId, "edit_docs");
+    if (!resolved) return { success: false, error: "Unauthorized or insufficient role to comment on documentation." };
     if (!input.targetTable.trim() || !input.body.trim()) {
       return { success: false, error: "Table name and comment body are required." };
     }

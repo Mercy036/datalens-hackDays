@@ -1,10 +1,17 @@
 import { headers } from "next/headers";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/src/db";
-import { connections } from "@/src/db/schema";
+import { connections, workspaceMemberships } from "@/src/db/schema";
 import { auth } from "@/src/lib/auth-server";
 import { decryptCredential, redactUri } from "./credentials";
 import { classifyConnectionEnvironment, type ConnectionEnvironment } from "./network";
+import {
+  hasMinRole,
+  hasPermission,
+  normalizeWorkspaceRole,
+  type WorkspacePermission,
+  type WorkspaceRole,
+} from "./rbac";
 import { detectDialect } from "../intelligence/scanner";
 import type { DbDialect } from "../intelligence/types";
 
@@ -13,6 +20,8 @@ export const DEMO_CONNECTION_ID = "demo-neon-db";
 export type SafeConnectionDTO = {
   id: string;
   userId: string;
+  workspaceId?: string | null;
+  workspaceRole?: WorkspaceRole | null;
   name: string;
   provider: string;
   environment: ConnectionEnvironment;
@@ -33,6 +42,8 @@ export type ResolvedConnection = {
   dialect: DbDialect;
   uri: string;
   userId: string | null;
+  workspaceId: string | null;
+  workspaceRole: WorkspaceRole | null;
   hasCustomNeo4j: boolean;
   isDemo: boolean;
 };
@@ -52,14 +63,20 @@ export function getDemoFallbackUri(): string {
   return (process.env.FALLBACK_DATABASE_URL || "").trim();
 }
 
-export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeConnectionDTO {
+export function toSafeConnectionDTO(
+  row: typeof connections.$inferSelect,
+  workspaceRole: WorkspaceRole | null = null
+): SafeConnectionDTO {
   let redacted = "***";
-  let env: ConnectionEnvironment = (row.environment === "local" ? "local" : "cloud");
+  let env: ConnectionEnvironment = row.environment === "local" ? "local" : "cloud";
   let needsReconnect = false;
   try {
     const plain = decryptCredential(row.tableUri);
     redacted = redactUri(plain);
-    env = row.environment === "schema_only" || row.environment === "bridge" ? "local" : classifyConnectionEnvironment(plain);
+    env =
+      row.environment === "schema_only" || row.environment === "bridge"
+        ? "local"
+        : classifyConnectionEnvironment(plain);
   } catch {
     needsReconnect = row.environment !== "schema_only" && row.environment !== "bridge";
     redacted = needsReconnect ? "Needs reconnect (encryption key mismatch)" : "Stored schema";
@@ -67,6 +84,8 @@ export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeC
   return {
     id: row.id,
     userId: row.userId,
+    workspaceId: row.workspaceId ?? null,
+    workspaceRole,
     name: row.name,
     provider: row.provider,
     environment: env,
@@ -81,8 +100,58 @@ export function toSafeConnectionDTO(row: typeof connections.$inferSelect): SafeC
 }
 
 /**
- * Resolves a connection URI server-side with strict ownership checks.
- * Never returns plaintext credentials to the client.
+ * Pure access evaluator for unit-testing cross-workspace isolation rules.
+ * Legacy per-connection `workspace_members` is intentionally NEVER consulted.
+ */
+export function evaluateConnectionAccess(input: {
+  sessionUserId: string | null;
+  connectionOwnerId: string;
+  connectionWorkspaceId: string | null;
+  membership: { workspaceId: string; userId: string; role: string } | null;
+  requiredPermission?: WorkspacePermission;
+  minRole?: WorkspaceRole;
+}): { allowed: true; role: WorkspaceRole } | { allowed: false; reason: string } {
+  if (!input.sessionUserId) {
+    return { allowed: false, reason: "Unauthenticated." };
+  }
+
+  let effectiveRole: WorkspaceRole | null = null;
+  if (input.connectionOwnerId === input.sessionUserId) {
+    effectiveRole = "owner";
+  } else if (
+    input.membership &&
+    input.connectionWorkspaceId &&
+    input.membership.workspaceId === input.connectionWorkspaceId &&
+    input.membership.userId === input.sessionUserId
+  ) {
+    effectiveRole = normalizeWorkspaceRole(input.membership.role);
+  }
+
+  if (!effectiveRole) {
+    return { allowed: false, reason: "Not a member of this connection's workspace." };
+  }
+
+  if (input.requiredPermission && !hasPermission(effectiveRole, input.requiredPermission)) {
+    return {
+      allowed: false,
+      reason: `Role "${effectiveRole}" lacks "${input.requiredPermission}" permission.`,
+    };
+  }
+
+  if (input.minRole && !hasMinRole(effectiveRole, input.minRole)) {
+    return {
+      allowed: false,
+      reason: `Role "${effectiveRole}" does not meet minimum role "${input.minRole}".`,
+    };
+  }
+
+  return { allowed: true, role: effectiveRole };
+}
+
+/**
+ * Resolves a connection URI server-side using Workspace RBAC (`workspace_memberships`)
+ * with strict session checks. Never returns plaintext credentials to the client.
+ * Never falls back to a caller-supplied userId when unauthenticated.
  */
 export async function resolveAuthorizedConnection(
   connectionId: string,
@@ -102,6 +171,8 @@ export async function resolveAuthorizedConnection(
       dialect,
       uri,
       userId: null,
+      workspaceId: null,
+      workspaceRole: "viewer",
       hasCustomNeo4j: false,
       isDemo: true,
     };
@@ -112,15 +183,42 @@ export async function resolveAuthorizedConnection(
   if (explicitUserId && sessionUserId !== explicitUserId) {
     return null;
   }
-  const userId = sessionUserId;
 
   const [conn] = await db
     .select()
     .from(connections)
-    .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
+    .where(eq(connections.id, connectionId))
     .limit(1);
 
   if (!conn) return null;
+
+  let membership: { workspaceId: string; userId: string; role: string } | null = null;
+  if (conn.workspaceId && conn.userId !== sessionUserId) {
+    const [row] = await db
+      .select({
+        workspaceId: workspaceMemberships.workspaceId,
+        userId: workspaceMemberships.userId,
+        role: workspaceMemberships.role,
+      })
+      .from(workspaceMemberships)
+      .where(
+        and(
+          eq(workspaceMemberships.workspaceId, conn.workspaceId),
+          eq(workspaceMemberships.userId, sessionUserId)
+        )
+      )
+      .limit(1);
+    membership = row ?? null;
+  }
+
+  const decision = evaluateConnectionAccess({
+    sessionUserId,
+    connectionOwnerId: conn.userId,
+    connectionWorkspaceId: conn.workspaceId ?? null,
+    membership,
+  });
+
+  if (!decision.allowed) return null;
 
   let uri: string;
   try {
@@ -143,7 +241,31 @@ export async function resolveAuthorizedConnection(
     dialect,
     uri,
     userId: conn.userId,
+    workspaceId: conn.workspaceId ?? null,
+    workspaceRole: decision.role,
     hasCustomNeo4j: Boolean(conn.neo4jUri),
     isDemo: false,
   };
+}
+
+export async function requireWorkspacePermission(
+  connectionId: string,
+  permission: WorkspacePermission,
+  explicitUserId?: string | null
+): Promise<ResolvedConnection | null> {
+  const resolved = await resolveAuthorizedConnection(connectionId, explicitUserId);
+  if (!resolved || resolved.isDemo || !resolved.workspaceRole) return null;
+  if (!hasPermission(resolved.workspaceRole, permission)) return null;
+  return resolved;
+}
+
+export async function requireWorkspaceRole(
+  connectionId: string,
+  minRole: WorkspaceRole,
+  explicitUserId?: string | null
+): Promise<ResolvedConnection | null> {
+  const resolved = await resolveAuthorizedConnection(connectionId, explicitUserId);
+  if (!resolved || resolved.isDemo || !resolved.workspaceRole) return null;
+  if (!hasMinRole(resolved.workspaceRole, minRole)) return null;
+  return resolved;
 }

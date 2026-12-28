@@ -20,6 +20,7 @@ import {
 import {
   DEMO_CONNECTION_ID,
   getCurrentSessionUserId,
+  requireWorkspacePermission,
   resolveAuthorizedConnection,
   toSafeConnectionDTO,
 } from "@/src/lib/security/connections";
@@ -160,10 +161,15 @@ export async function updateConnectionSettingsAction(
     if (name.length > 100) return { success: false, error: "Connection name must be 100 characters or fewer." };
     const description = input.description?.trim().slice(0, 500) || null;
 
+    const resolved = await requireWorkspacePermission(connectionId, "manage_connections", userId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to update connection settings." };
+    }
+
     const updated = await db
       .update(connections)
       .set({ name, description, updatedAt: new Date() })
-      .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
+      .where(eq(connections.id, resolved.id))
       .returning({ id: connections.id });
 
     if (updated.length === 0) {
@@ -172,13 +178,16 @@ export async function updateConnectionSettingsAction(
 
     await db.insert(auditLogs).values({
       userId,
-      connectionId,
+      connectionId: resolved.id,
       action: "connection.updated",
       status: "success",
       details: { name },
     });
 
-    await invalidateConnectionCache(userId, connectionId);
+    await invalidateConnectionCache(userId, resolved.id);
+    if (resolved.userId && resolved.userId !== userId) {
+      await invalidateConnectionCache(resolved.userId, resolved.id);
+    }
     revalidatePath("/dashboard");
     revalidatePath(`/dashboard/settings/${connectionId}`);
     return { success: true };
@@ -205,6 +214,15 @@ export async function deleteConnectionWithConfirmAction(
       return {
         success: false,
         error: `Please type "${DELETE_CONFIRMATION_PHRASE}" exactly to confirm deletion.`,
+      };
+    }
+
+    // Strictly Owner-only for connection deletion
+    const resolved = await requireWorkspacePermission(connectionId, "delete_connection", userId);
+    if (!resolved || resolved.userId !== userId) {
+      return {
+        success: false,
+        error: "Unauthorized. Only the connection owner can delete this connection.",
       };
     }
 

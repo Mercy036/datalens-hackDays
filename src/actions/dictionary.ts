@@ -4,7 +4,10 @@ import { and, desc, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/src/db";
 import { auditLogs, entities, fields, schemaKnowledge, schemaScans } from "@/src/db/schema";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  requireWorkspacePermission,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
 import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
 import {
   generateDictionaryForConnection,
@@ -55,12 +58,9 @@ export async function generateDataDictionaryAction(
   options: GenerateDictionaryOptions = {}
 ) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const resolved = await requireWorkspacePermission(connectionId, "edit_docs");
     if (!resolved) {
-      return { success: false as const, error: "Unauthorized or connection not found." };
-    }
-    if (resolved.isDemo) {
-      return { success: false as const, error: "AI dictionary generation requires a saved connection." };
+      return { success: false as const, error: "Unauthorized or insufficient role to edit documentation." };
     }
 
     const startedAt = Date.now();
@@ -110,9 +110,9 @@ export async function updateTableDocumentationAction(
   }
 ) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved || resolved.isDemo) {
-      return { success: false, error: "Unauthorized or read-only demo connection." };
+    const resolved = await requireWorkspacePermission(connectionId, "edit_docs");
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to edit documentation." };
     }
 
     const [entity] = await db
@@ -183,9 +183,9 @@ export async function updateColumnDocumentationAction(
   }
 ) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved || resolved.isDemo) {
-      return { success: false, error: "Unauthorized or read-only demo connection." };
+    const resolved = await requireWorkspacePermission(connectionId, "edit_docs");
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to edit documentation." };
     }
 
     const [entity] = await db

@@ -1,9 +1,9 @@
 "use server";
 
 import { db } from "../db";
-import { auditLogs, connections } from "../db/schema";
+import { auditLogs, connections, workspaceMemberships } from "../db/schema";
 import { revalidatePath } from "next/cache";
-import { eq, and, sql, count, ne, inArray } from "drizzle-orm";
+import { eq, and, sql, count, ne, inArray, or } from "drizzle-orm";
 import {
   decryptCredential,
   encryptCredential,
@@ -13,10 +13,12 @@ import {
 import {
   DEMO_CONNECTION_ID,
   getCurrentSessionUserId,
+  requireWorkspacePermission,
   resolveAuthorizedConnection,
   toSafeConnectionDTO,
   type SafeConnectionDTO,
 } from "@/src/lib/security/connections";
+import { normalizeWorkspaceRole, type WorkspaceRole } from "@/src/lib/security/rbac";
 import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
@@ -254,6 +256,40 @@ export const saveConnection = async (values: {
   }
 };
 
+async function listAccessibleConnections(authUserId: string): Promise<SafeConnectionDTO[]> {
+  const memberships = await db
+    .select({
+      workspaceId: workspaceMemberships.workspaceId,
+      role: workspaceMemberships.role,
+    })
+    .from(workspaceMemberships)
+    .where(eq(workspaceMemberships.userId, authUserId));
+
+  const roleByWorkspace = new Map<string, WorkspaceRole>();
+  const wsIds: string[] = [];
+  for (const m of memberships) {
+    roleByWorkspace.set(m.workspaceId, normalizeWorkspaceRole(m.role));
+    wsIds.push(m.workspaceId);
+  }
+
+  const rows = await db
+    .select()
+    .from(connections)
+    .where(
+      wsIds.length > 0
+        ? or(eq(connections.userId, authUserId), inArray(connections.workspaceId, wsIds))
+        : eq(connections.userId, authUserId)
+    );
+
+  return rows.map((row) => {
+    const role: WorkspaceRole =
+      row.userId === authUserId
+        ? "owner"
+        : (row.workspaceId ? roleByWorkspace.get(row.workspaceId) : undefined) ?? "viewer";
+    return toSafeConnectionDTO(row, role);
+  });
+}
+
 /**
  * Returns safe connection DTOs without exposing raw or encrypted credentials.
  */
@@ -264,11 +300,8 @@ export const getUserConnections = async (
     const authUserId = await requireMatchingSessionUser(userId);
     if (!authUserId) return { success: false, error: "Unauthorized." };
 
-    const userConns = await db
-      .select()
-      .from(connections)
-      .where(eq(connections.userId, authUserId));
-    return { success: true, data: userConns.map(toSafeConnectionDTO) };
+    const data = await listAccessibleConnections(authUserId);
+    return { success: true, data };
   } catch (error: any) {
     return { success: false, error: redactSecretsFromText(error?.message || "Failed to list connections.") };
   }
@@ -280,11 +313,8 @@ export const getDashboardStats = async (userId: string) => {
     if (!authUserId) {
       return { success: false, error: "Unauthorized." };
     }
-    const userConns = await db
-      .select()
-      .from(connections)
-      .where(eq(connections.userId, authUserId));
-    const connIds = userConns.map((c) => c.id);
+    const safeConns = await listAccessibleConnections(authUserId);
+    const connIds = safeConns.map((c) => c.id);
 
     let documentedTables = 0;
     if (connIds.length > 0) {
@@ -301,13 +331,13 @@ export const getDashboardStats = async (userId: string) => {
       documentedTables = result?.value ?? 0;
     }
 
-    const providers = [...new Set(userConns.map((c) => c.provider))];
+    const providers = [...new Set(safeConns.map((c) => c.provider))];
 
     return {
       success: true,
       data: {
-        connections: userConns.map(toSafeConnectionDTO),
-        connectionCount: userConns.length,
+        connections: safeConns,
+        connectionCount: safeConns.length,
         documentedTables,
         providerCount: providers.length,
         providers,
@@ -322,6 +352,12 @@ export async function deleteConnection(connectionId: string, userId: string) {
   try {
     const authUserId = await requireMatchingSessionUser(userId);
     if (!authUserId) return { success: false, error: "Unauthorized." };
+
+    // Strictly Owner-only for connection deletion
+    const resolved = await requireWorkspacePermission(connectionId, "delete_connection", authUserId);
+    if (!resolved || resolved.userId !== authUserId) {
+      return { success: false, error: "Unauthorized. Only the connection owner can delete this connection." };
+    }
 
     const result = await db
       .delete(connections)
@@ -347,16 +383,24 @@ export async function updateConnectionName(
     const authUserId = await requireMatchingSessionUser(userId);
     if (!authUserId) return { success: false, error: "Unauthorized." };
 
+    const resolved = await requireWorkspacePermission(connectionId, "manage_connections", authUserId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to rename connection." };
+    }
+
     const result = await db
       .update(connections)
       .set({ name: newName, updatedAt: new Date() })
-      .where(and(eq(connections.id, connectionId), eq(connections.userId, authUserId)))
+      .where(eq(connections.id, resolved.id))
       .returning({ updatedId: connections.id });
 
     if (result.length === 0)
       return { success: false, error: "Unauthorized or connection not found." };
 
-    await invalidateConnectionCache(authUserId, connectionId);
+    await invalidateConnectionCache(authUserId, resolved.id);
+    if (resolved.userId && resolved.userId !== authUserId) {
+      await invalidateConnectionCache(resolved.userId, resolved.id);
+    }
     revalidatePath("/dashboard");
     revalidatePath("/dashboard/tables");
     revalidatePath("/dashboard/studio");
@@ -382,9 +426,11 @@ export async function runCustomQuery(
     if (!isDemo && !authUserId) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
-    const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
+    const resolved = isDemo
+      ? await resolveAuthorizedConnection(connectionId, null)
+      : await requireWorkspacePermission(connectionId, "execute_sql", authUserId ?? null);
     if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
+      return { success: false, error: "Unauthorized or insufficient role to execute SQL." };
     }
 
     // Server-side SQL safety validation (read-only + single-statement + forbidden functions)
@@ -554,9 +600,11 @@ export async function inspectConnectionSchema(
     if (!isDemo && !authUserId) {
       return { success: false, error: "Unauthorized or connection not found." };
     }
-    const resolved = await resolveAuthorizedConnection(connectionId, authUserId ?? null);
+    const resolved = isDemo
+      ? await resolveAuthorizedConnection(connectionId, null)
+      : await requireWorkspacePermission(connectionId, "execute_sql", authUserId ?? null);
     if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
+      return { success: false, error: "Unauthorized or insufficient role to execute SQL." };
     }
 
     const scanResult = await scanDatabase(resolved.id, resolved.uri, {
