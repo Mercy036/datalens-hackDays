@@ -58,7 +58,7 @@ flowchart TD
     Stage1 --> Edit["User Reviews, Edits Descriptions,\nAnswers Ambiguities & Adds Business Context"]
     Edit --> Approve["User Approves Understanding\n(Builds Dictionary, Glossary, Metrics, Graph, RAG)"]
     Approve --> Stage2["Stage 2: Dashboard Intent Config\n(/connect/dashboard-intent/[id])"]
-    Stage2 --> Intent["Objectives · Audience · Chart Types\nCalculations · Dimensions · Time Range"]
+    Stage2 --> Intent["Objectives · Tables & Joins · Audience\nChart Types · Metrics · Dimensions · Time"]
     Intent --> Build["Tailored AI Dashboard Generation\n(Stage 1 + Stage 2 Combined)"]
     Build --> Workspace["Ready Workspace (/dashboard)"]
 ```
@@ -95,7 +95,7 @@ sequenceDiagram
 
 ## Per-User & Per-Connection Caching Architecture
 
-Fast repeat loads with **zero external Redis setup** — strictly isolated by `(userId, connectionId)` and automatically invalidated on changes using an O(1) version epoch.
+Fast repeat loads with **zero external Redis setup** — strictly isolated by `(userId, connectionId)` (with optional `workspaceId` scoping via `dl:v2:w:<ws>:u:<user>:c:<conn>:...`) and automatically invalidated on changes using an O(1) version epoch.
 
 ```mermaid
 flowchart LR
@@ -134,10 +134,11 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 
 ### 3. Two-Stage Guided Onboarding
 - **Stage 1 — AI Understanding & Enrichment** (`/connect/review/[connectionId]`): editable overview, domains, table/column meanings, relationships, metrics, business rules, ambiguities, and extra business context.
-- **Stage 2 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 6-section consultation (Objectives + AI Goal Interpreter, Audience & depth, Visualization types & count, Metrics & calculations, Dimensions & time range, Final layout/filters) with sticky **Live Blueprint Summary**.
+- **Stage 2 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 7-section consultation (`A–G`: Objectives + AI Goal Interpreter, **Tables & Joins** combination builder, Audience & depth, Visualization types & count, Metrics & calculations, Dimensions & time range, Final layout/filters) with sticky **Live Blueprint Summary**.
 
 ### 4. AI Dashboard Architect (`/dashboard`)
 - **12-tool agent** (`get_data_dictionary`, `validate_widget_sql`, `add_dashboard_filter`, plus 9 chart tools: `kpi`, `bar`, `line`, `area`, `pie`, `scatter`, `radar`, `composed`, `table`).
+- **Data Focus & Table Combination Builder**: pick **priority tables**, **preferred columns/features**, and **custom focus tags**, plus quick-add verified FKs or compose custom `INNER`/`LEFT`/`RIGHT` table joins mapped to your preferred chart/table type — available in both Stage 2 onboarding and as a collapsible panel inside `/dashboard`.
 - Consumes **both** Stage 1 approved understanding and Stage 2 intent config.
 - Global parameterized filters (`$1` / `?`), **Rebuild All**, and **per-chart "Ask this Chart" Q&A** (aggregate stats only).
 
@@ -152,7 +153,7 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 - **SQL Performance Center** (`/dashboard/performance/[connectionId]`): native PostgreSQL & MySQL `EXPLAIN` JSON plan analyzer + index trade-offs.
 - **Lineage Explorer** (`/dashboard/lineage/[connectionId]`), **Schema Change Center** (`/dashboard/changes/[connectionId]`), **Playground**, **Impact Simulator**, and **Quality Audit**.
 - **AI Evaluations** (`/dashboard/evaluations/[connectionId]`): deterministic Text-to-SQL & RAG evaluation suites.
-- **Team & Permissions** (`/dashboard/team/[connectionId]`): workspace RBAC roles, comments & audit trail.
+- **Team & Workspace RBAC** (`/dashboard/team/[connectionId]`): multi-user `workspaces` + `workspace_memberships` (`owner`, `admin`, `editor`, `analyst`, `viewer`), server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, documentation comments & credential-scrubbed audit trail.
 - **MCP & Integrations** (`/dashboard/integrations/[connectionId]`): live provider health + 16 read-only MCP tools for Cursor, VS Code & Antigravity.
 - **Connection Settings** (`/dashboard/settings/[connectionId]`): rename, edit notes, Stage 1/2 quick links, redacted endpoint details, and **Danger Zone** deletion requiring typed **`delete my connection`** confirmation (cascades FK + cleans non-FK tables; never touches the source SQL DB).
 
@@ -250,6 +251,10 @@ GROQ_API_KEY=your_groq_api_key
 NEO4J_URI=neo4j+s://your-instance.databases.neo4j.io
 NEO4J_USER=neo4j
 NEO4J_PASSWORD=your_neo4j_password
+
+# Optional SSRF override for self-hosted production/VPC deployments (default: false)
+# Cloud metadata / link-local hosts are always blocked regardless of this setting.
+ALLOW_PRIVATE_DB_HOSTS=false
 ```
 
 ---
@@ -268,13 +273,20 @@ npm run build
 ```
 
 Latest verified results:
-- **68/68** unit tests across 25 suites (prior to Redis removal) + **3/3** local LRU cache tests after
+- **96/96** unit tests passing across **31 suites** (`21` test files)
 - `npx tsc --noEmit` → **`TSC_OK`**
 - `npm run build` → **`18/18`** static pages generated cleanly
 
 ---
 
 ## Changelog / Release Updates
+
+### `v2.1.0` — Workspace RBAC, Security Hardening & Table Combination Builder
+- **Added Data Focus & Table Combination Builder**: star priority tables, pick preferred columns/features, add custom focus tags, quick-add verified FKs, and compose custom `INNER`/`LEFT`/`RIGHT` joins mapped to preferred chart/table types in both Stage 2 onboarding (`/connect/dashboard-intent/[connectionId]`) and `/dashboard` AI Dashboard Architect.
+- **Migrated to Workspace RBAC** (`workspaces` + `workspace_memberships`): additive migration (`drizzle/0003_phase2_workspaces.sql`), idempotent backfill script (`scripts/backfill-workspaces.ts`), `owner | admin | editor | analyst | viewer` roles, server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, and re-enabled Team invites on `/dashboard/team/[connectionId]`. Legacy `workspace_members` rows are never auto-converted.
+- **Added Workspace-Scoped Caching**: optional `workspaceId` namespace isolation (`dl:v2:w:<ws>:...`) inside the bounded local LRU cache while preserving backwards compatibility with `dl:v1:` keys.
+- **Hardened Security & Zero-Row Privacy**: closed unauthenticated `resolveAuthorizedConnection()` fallback, moved 6 legacy raw-URI helpers out of `"use server"` (`src/lib/db/raw-introspection.ts`), moved `NEXT_PUBLIC_FALLBACK_URI` to server-only `FALLBACK_DATABASE_URL`, added SSRF/metadata host blocking (`assertAllowedDirectConnectionHost()`), recursive `assertNoRowLevelData()`, MySQL `#` comment & read-only hardening, Snowflake bind params, and credential redaction.
+- **Improved Resilience & Key-Mismatch Handling**: eliminated `/dashboard` demo-fallback race condition, added single transient retry on `auth.api.getSession()`, and kept metadata pages accessible (with a clear **Reconnect** banner) when a connection's credentials were encrypted with a different key.
 
 ### `v2.0.0` — Two-Stage Onboarding, Unified SQL Studio & Local Caching
 - **Added Stage 1** (`/connect/review/[connectionId]`): editable AI database understanding, domain/rule/ambiguity review, revision history, and explicit user approval before workspace generation.
