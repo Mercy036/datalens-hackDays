@@ -39,10 +39,12 @@ import { authClient } from "@/src/components/landing/auth";
 import {
   checkExistingConnectionAction,
   connectAndInitializeDatabase,
-  connectFromSqlSchemaAction,
   type ExistingConnectionSummary,
   type OnboardingStepStatus,
 } from "@/src/actions/onboarding";
+import { connectAndScanForReviewAction } from "@/src/actions/understanding";
+import type { UnderstandingSessionDTO } from "@/src/lib/intelligence/understanding-types";
+import { AiUnderstandingPanel } from "@/src/components/connect/AiUnderstandingPanel";
 import { getUserConnections } from "@/src/actions/db";
 import { importSpreadsheetAction } from "@/src/actions/excelImport";
 import { parseSpreadsheetFile, type ParsedSheet } from "@/src/lib/connectors/excel-csv";
@@ -174,7 +176,7 @@ export default function ConnectPage() {
           } catch {
             // ignore
           }
-          router.push(`/dashboard/intelligence/${encodeURIComponent(data.connectionId)}`);
+          router.push(`/connect/review/${encodeURIComponent(data.connectionId)}`);
         } else if (data.status === "expired") {
           setBridgeStatus("expired");
           clearInterval(timer);
@@ -236,6 +238,9 @@ export default function ConnectPage() {
   // Already-scanned duplicate detection modal state
   const [existingMatch, setExistingMatch] = useState<ExistingConnectionSummary | null>(null);
   const [pendingUri, setPendingUri] = useState<string | null>(null);
+
+  // Interactive AI Understanding & Enrichment stage state (appears before workspace generation)
+  const [reviewSession, setReviewSession] = useState<UnderstandingSessionDTO | null>(null);
 
   const detectedEnv = useMemo(() => {
     const target = inputMode === "credentials" ? host : connString;
@@ -478,14 +483,14 @@ export default function ConnectPage() {
       return;
     }
 
-    // Zero-tunnel SQL Schema Upload flow (works on Vercel for any local DB!)
+    // Zero-tunnel SQL Schema Upload flow -> enters AI Understanding review BEFORE building workspace
     if (inputMode === "schema") {
       setIsConnecting(true);
       setError(null);
       setSteps([]);
       setConnectedId(null);
       try {
-        const res = await connectFromSqlSchemaAction({
+        const res = await connectAndScanForReviewAction({
           name:
             connName.trim() ||
             schemaFileName?.replace(/\.(sql|ddl|txt)$/i, "") ||
@@ -497,27 +502,16 @@ export default function ConnectPage() {
               : selectedDB === "mysql"
                 ? "mysql"
                 : "snowflake",
-          autoEnrichAi,
         });
-        setSteps(res.steps);
-        if (!res.success) {
-          setError(res.error);
+        if (!res.success || !res.session) {
+          setError(res.error || "Failed to parse and analyze SQL schema.");
           setIsConnecting(false);
           return;
         }
-        try {
-          localStorage.setItem("last_connection_id", res.connectionId);
-          window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
-        } catch {
-          // ignore
-        }
-        setConnectedId(res.connectionId);
         setIsConnecting(false);
-        if (!res.steps.some((s) => s.status === "warning")) {
-          router.push(`/dashboard/intelligence/${encodeURIComponent(res.connectionId)}`);
-        }
-      } catch {
-        setError("Failed to parse and save the SQL schema.");
+        setReviewSession(res.session);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to parse and save the SQL schema.");
         setIsConnecting(false);
       }
       return;
@@ -561,10 +555,38 @@ export default function ConnectPage() {
         return;
       }
     } catch {
-      // Proceed with normal connect if duplicate check fails unexpectedly
+      // Proceed with scan if duplicate check fails unexpectedly
     }
 
-    await runConnectPipeline(finalUri);
+    // New DB -> Scan Metadata ONLY & slide into AI Understanding & Enrichment Panel!
+    try {
+      const res = await connectAndScanForReviewAction({
+        name:
+          connName.trim() ||
+          `${activeMeta.name} — ${database.trim() || detectedEnv || "Source"}`,
+        uri: finalUri,
+        provider: selectedDB,
+        customNeo4j:
+          showCustomNeo4j && neo4jUri.trim()
+            ? {
+                uri: neo4jUri.trim(),
+                user: neo4jUser.trim() || "neo4j",
+                password: neo4jPassword,
+                database: neo4jDatabase.trim() || undefined,
+              }
+            : null,
+      });
+      if (!res.success || !res.session) {
+        setError(res.error || "Could not scan database metadata.");
+        setIsConnecting(false);
+        return;
+      }
+      setIsConnecting(false);
+      setReviewSession(res.session);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to scan database metadata.");
+      setIsConnecting(false);
+    }
   };
 
   const handleContinueExisting = () => {
@@ -579,6 +601,17 @@ export default function ConnectPage() {
     setPendingUri(null);
     router.push(`/dashboard`);
   };
+
+  if (reviewSession) {
+    return (
+      <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
+        <AiUnderstandingPanel
+          session={reviewSession}
+          onBack={() => setReviewSession(null)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-4xl mx-auto py-12 px-6">
@@ -1526,11 +1559,11 @@ export default function ConnectPage() {
             {isConnecting ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                Scanning &amp; Building Intelligence...
+                Scanning Metadata &amp; Analyzing Structure...
               </>
             ) : (
               <>
-                Connect &amp; Build Intelligence <ArrowRight className="ml-2 w-5 h-5" />
+                Scan &amp; Review Understanding <ArrowRight className="ml-2 w-5 h-5" />
               </>
             )}
           </Button>

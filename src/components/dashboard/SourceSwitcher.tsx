@@ -146,7 +146,7 @@ export function SourceSwitcher({
           </div>
         )}
 
-        <div className="max-h-64 overflow-y-auto space-y-0.5 p-0.5">
+        <div className="max-h-64 overflow-y-auto no-scrollbar space-y-0.5 p-0.5">
           {/* Demo Source */}
           {(!search.trim() || "demo ecommerce".includes(search.trim().toLowerCase())) && (
             <button
@@ -205,11 +205,20 @@ export function SourceSwitcher({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-medium truncate">{c.name}</p>
+                    <p className="text-xs font-medium truncate">
+                      {c.name}
+                    </p>
                     <p className="text-[10px] text-muted-foreground font-mono truncate">
                       {c.needsReconnect
-                        ? "Needs reconnect"
-                        : `${c.provider} · ${c.environment}`}
+                        ? `Needs reconnect · ${c.id.slice(0, 6)}`
+                        : (() => {
+                            const hostDb = c.redactedUri
+                              ?.replace(/^[a-z]+:\/\/(?:\*\*\*:\*\*\*@)?/i, "")
+                              .split("?")[0];
+                            return hostDb && hostDb !== "***"
+                              ? `${c.provider} · ${hostDb}`
+                              : `${c.provider} · ${c.environment} · #${c.id.slice(0, 6)}`;
+                          })()}
                     </p>
                   </div>
                 </div>

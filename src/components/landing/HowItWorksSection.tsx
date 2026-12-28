@@ -1,6 +1,6 @@
 "use client";
 
-import { Cable, Brain, Search, Sparkles } from "lucide-react";
+import { Cable, ClipboardCheck, SlidersHorizontal, Sparkles } from "lucide-react";
 import { motion } from "framer-motion";
 
 const steps = [
@@ -8,25 +8,25 @@ const steps = [
     icon: Cable,
     num: "01",
     title: "Connect",
-    desc: "Paste your database URI — PostgreSQL, MySQL, Snowflake, or Neo4j.",
+    desc: "Link cloud SQL, local DBs via the outbound HTTPS Bridge, upload a .sql dump, or import Excel/CSV.",
   },
   {
-    icon: Brain,
+    icon: ClipboardCheck,
     num: "02",
-    title: "Analyze",
-    desc: "AI scans your schema, generates docs, and runs quality audits.",
+    title: "Review & Enrich",
+    desc: "Stage 1 presents AI-inferred tables, rules & ambiguities. Edit, add business context, and approve.",
   },
   {
-    icon: Search,
+    icon: SlidersHorizontal,
     num: "03",
-    title: "Explore",
-    desc: "Browse ER diagrams, lineage maps, and the reference manual.",
+    title: "Configure Intent",
+    desc: "Stage 2 captures your goals, audience, metrics & chart preferences before building your workspace.",
   },
   {
     icon: Sparkles,
     num: "04",
-    title: "Act",
-    desc: "Chat with AI, export reports, or use MCP tools in your IDE.",
+    title: "Query & Explore",
+    desc: "Use Visual SQL, tailored AI dashboards, Hybrid RAG chat, EXPLAIN tuning, and MCP in your IDE.",
   },
 ];
 
@@ -40,10 +40,10 @@ const HowItWorksSection = () => (
         className="text-center mb-16"
       >
         <p className="text-primary text-xs font-semibold tracking-[0.2em] uppercase mb-4">
-          Workflow
+          Guided Workflow
         </p>
         <h2 className="text-3xl md:text-4xl font-bold tracking-tight">
-          Four steps. Full intelligence.
+          Human-verified before AI acts.
         </h2>
       </motion.div>
 

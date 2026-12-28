@@ -15,9 +15,7 @@ import {
   Menu,
   X,
   Plus,
-  CodeXml,
   LogOut,
-  Sparkles,
   ShieldAlert,
   Gamepad2,
   BookOpen,
@@ -28,14 +26,17 @@ import {
   Plug,
   Sigma,
   Users,
+  Settings,
+  Workflow,
 } from "lucide-react";
 import { ThemeToggle } from "../theme-toggle";
-import { useState, useEffect } from "react";
+import { useState, useEffect, createContext, useContext } from "react";
 import { authClient } from "@/src/components/landing/auth";
 import { getUserConnections } from "@/src/actions/db";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
 import { SourceSwitcher } from "./SourceSwitcher";
+import { clearClientCacheScope, getClientCache, setClientCache } from "@/src/lib/cache/client-cache";
 import { cn } from "@/src/lib/utils";
 
 const DEMO_ID = "demo-neon-db";
@@ -49,6 +50,7 @@ const SCOPED_ROUTE_PREFIXES = [
   "/dashboard/playground/",
   "/dashboard/impact/",
   "/dashboard/studio/",
+  "/dashboard/visual-studio/",
   "/dashboard/chat/",
   "/dashboard/intelligence/",
   "/dashboard/glossary/",
@@ -58,6 +60,7 @@ const SCOPED_ROUTE_PREFIXES = [
   "/dashboard/metrics/",
   "/dashboard/evaluations/",
   "/dashboard/team/",
+  "/dashboard/settings/",
 ];
 
 function extractConnectionIdFromPath(pathname: string): string | null {
@@ -78,7 +81,24 @@ function getInitials(name?: string | null, email?: string | null): string {
   return source.slice(0, 2).toUpperCase();
 }
 
-const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
+const SidebarDrawerContext = createContext<{
+  drawerOnly: boolean;
+  openDrawer: () => void;
+}>({ drawerOnly: false, openDrawer: () => {} });
+
+export function useSidebarDrawer() {
+  return useContext(SidebarDrawerContext);
+}
+
+const DashboardLayout = ({
+  children,
+  drawerOnly = false,
+  fullWidth = false,
+}: {
+  children: React.ReactNode;
+  drawerOnly?: boolean;
+  fullWidth?: boolean;
+}) => {
   const [collapsed, setCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [lastConnId, setLastConnId] = useState<string>(DEMO_ID);
@@ -117,15 +137,26 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
 
     let cancelled = false;
     const load = (force = false) => {
-      const cached = connectionsCache.get(userId);
-      if (!force && cached && Date.now() - cached.fetchedAt < CONNECTIONS_CACHE_TTL_MS) {
-        setConnections(cached.data);
-        return;
+      if (!force) {
+        const cached = connectionsCache.get(userId);
+        if (cached && Date.now() - cached.fetchedAt < CONNECTIONS_CACHE_TTL_MS) {
+          setConnections(cached.data);
+          return;
+        }
+        const persisted = getClientCache<SafeConnectionDTO[]>(userId, "connections", "list");
+        if (persisted && persisted.length > 0) {
+          setConnections(persisted);
+          connectionsCache.set(userId, { data: persisted, fetchedAt: Date.now() });
+          return;
+        }
+      } else {
+        clearClientCacheScope(userId, "connections");
       }
       getUserConnections(userId).then((res) => {
         if (cancelled) return;
         if (res.success && res.data) {
           connectionsCache.set(userId, { data: res.data, fetchedAt: Date.now() });
+          setClientCache(userId, "connections", "list", res.data, 120);
           setConnections(res.data);
         }
       });
@@ -196,10 +227,10 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
         },
         {
           label: "SQL Studio",
-          desc: "Convert plain English into validated read-only SQL and charts",
-          icon: Sparkles,
-          path: `/dashboard/studio/${encodeURIComponent(lastConnId)}`,
-          base: "/dashboard/studio",
+          desc: "Unified Visual SQL, AI diagram builder, SQL editor, results & charts",
+          icon: Workflow,
+          path: `/dashboard/visual-studio/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/visual-studio",
         },
       ],
     },
@@ -281,13 +312,6 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
           path: `/dashboard/impact/${encodeURIComponent(lastConnId)}`,
           base: "/dashboard/impact",
         },
-        {
-          label: "Query",
-          desc: "Run read-only SQL queries directly",
-          icon: CodeXml,
-          path: "/dashboard/query",
-          base: "/dashboard/query",
-        },
       ],
     },
     {
@@ -314,6 +338,13 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
           path: `/dashboard/integrations/${encodeURIComponent(lastConnId)}`,
           base: "/dashboard/integrations",
         },
+        {
+          label: "Settings",
+          desc: "Connection metadata, onboarding stages, and delete connection",
+          icon: Settings,
+          path: `/dashboard/settings/${encodeURIComponent(lastConnId)}`,
+          base: "/dashboard/settings",
+        },
       ],
     },
   ];
@@ -325,24 +356,33 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
     : "postgres · demo";
 
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
-      {/* Mobile Backdrop */}
-      <div
-        className={cn(
-          "fixed inset-0 z-40 bg-background/60 backdrop-blur-[2px] lg:hidden transition-opacity duration-200",
-          isMobileMenuOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        )}
-        onClick={() => setIsMobileMenuOpen(false)}
-      />
+    <SidebarDrawerContext.Provider value={{ drawerOnly, openDrawer: () => setIsMobileMenuOpen(true) }}>
+      <div className="flex min-h-screen bg-background text-foreground">
+        {/* Backdrop */}
+        <div
+          className={cn(
+            "fixed inset-0 z-40 bg-background/60 backdrop-blur-[2px] transition-opacity duration-200",
+            drawerOnly ? "" : "lg:hidden",
+            isMobileMenuOpen ? "opacity-100" : "opacity-0 pointer-events-none"
+          )}
+          onClick={() => setIsMobileMenuOpen(false)}
+        />
 
-      {/* Compact Rounded Floating Sidebar */}
-      <aside
-        className={cn(
-          "fixed inset-y-2.5 left-2.5 z-50 flex flex-col rounded-2xl border border-border/70 bg-sidebar shadow-[0_4px_24px_-12px_rgba(0,0,0,0.1)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)] transition-[width,transform] duration-200 ease-out lg:sticky lg:top-2.5 lg:my-2.5 lg:ml-2.5 lg:h-[calc(100vh-1.25rem)] lg:translate-x-0 shrink-0",
-          isMobileMenuOpen ? "translate-x-0 w-[224px]" : "-translate-x-[calc(100%+1rem)] w-[224px]",
-          collapsed ? "lg:w-[56px]" : "lg:w-[212px]"
-        )}
-      >
+        {/* Compact Rounded Floating Sidebar */}
+        <aside
+          className={cn(
+            "fixed inset-y-2.5 left-2.5 z-50 flex flex-col rounded-2xl border border-border/70 bg-sidebar shadow-[0_4px_24px_-12px_rgba(0,0,0,0.1)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)] transition-[width,transform] duration-200 ease-out shrink-0",
+            drawerOnly
+              ? isMobileMenuOpen
+                ? "translate-x-0 w-[224px]"
+                : "-translate-x-[calc(100%+1rem)] w-[224px]"
+              : cn(
+                  "lg:sticky lg:top-2.5 lg:my-2.5 lg:ml-2.5 lg:h-[calc(100vh-1.25rem)] lg:translate-x-0",
+                  isMobileMenuOpen ? "translate-x-0 w-[224px]" : "-translate-x-[calc(100%+1rem)] w-[224px]",
+                  collapsed ? "lg:w-[56px]" : "lg:w-[212px]"
+                )
+          )}
+        >
         {/* Brand Row */}
         <div
           className={cn(
@@ -378,7 +418,10 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
                 <button
                   type="button"
                   onClick={() => setCollapsed(true)}
-                  className="hidden lg:flex w-6 h-6 rounded-md items-center justify-center text-muted-foreground/70 hover:text-foreground hover:bg-secondary/70 transition-colors"
+                  className={cn(
+                    "w-6 h-6 rounded-md items-center justify-center text-muted-foreground/70 hover:text-foreground hover:bg-secondary/70 transition-colors",
+                    drawerOnly ? "hidden" : "hidden lg:flex"
+                  )}
                   aria-label="Collapse sidebar"
                 >
                   <PanelLeftClose className="w-3.5 h-3.5" />
@@ -386,7 +429,10 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
               </ActionTooltip>
               <button
                 type="button"
-                className="lg:hidden p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70"
+                className={cn(
+                  "p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/70",
+                  drawerOnly ? "flex" : "lg:hidden"
+                )}
                 onClick={() => setIsMobileMenuOpen(false)}
                 aria-label="Close navigation menu"
               >
@@ -524,32 +570,42 @@ const DashboardLayout = ({ children }: { children: React.ReactNode }) => {
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="flex lg:hidden items-center justify-between h-12 mx-2.5 mt-2.5 px-3 rounded-xl border border-border/70 bg-sidebar sticky top-2.5 z-30">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="w-6 h-6 rounded-md bg-foreground text-background flex items-center justify-center">
-              <Database className="w-3.5 h-3.5" />
-            </span>
-            <span className="font-semibold text-sm tracking-tight">DataLens</span>
-          </Link>
-          <div className="flex items-center gap-1">
-            <ThemeToggle />
-            <button
-              onClick={() => setIsMobileMenuOpen(true)}
-              className="p-1.5 rounded-lg hover:bg-secondary transition-colors"
-              aria-label="Open navigation menu"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
+        {!drawerOnly && (
+          <header className="flex lg:hidden items-center justify-between h-12 mx-2.5 mt-2.5 px-3 rounded-xl border border-border/70 bg-sidebar sticky top-2.5 z-30">
+            <Link href="/" className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-md bg-foreground text-background flex items-center justify-center">
+                <Database className="w-3.5 h-3.5" />
+              </span>
+              <span className="font-semibold text-sm tracking-tight">DataLens</span>
+            </Link>
+            <div className="flex items-center gap-1">
+              <ThemeToggle />
+              <button
+                onClick={() => setIsMobileMenuOpen(true)}
+                className="p-1.5 rounded-lg hover:bg-secondary transition-colors"
+                aria-label="Open navigation menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+        )}
 
         <main className="flex-1 overflow-x-hidden">
-          <div className="mx-auto w-full max-w-[1680px] p-4 sm:p-6 lg:px-7 lg:py-6">
+          <div
+            className={cn(
+              "mx-auto w-full",
+              fullWidth
+                ? "px-3.5 py-3 sm:px-5 sm:py-3.5"
+                : "max-w-[1680px] p-4 sm:p-6 lg:px-7 lg:py-6"
+            )}
+          >
             {children}
           </div>
         </main>
       </div>
     </div>
+    </SidebarDrawerContext.Provider>
   );
 };
 

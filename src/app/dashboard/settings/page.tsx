@@ -1,17 +1,32 @@
 "use client";
 
-import DashboardLayout from "../../../components/dashboard/DashboardLayout";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2 } from "lucide-react";
+import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
 
-const Placeholder = ({ title, desc }: { title: string; desc: string }) => (
-  <DashboardLayout>
-    <h1 className="text-xl font-semibold mb-1">{title}</h1>
-    <p className="text-sm text-muted-foreground mb-8">{desc}</p>
-    <div className="rounded-xl border border-border bg-card p-12 text-center text-sm text-muted-foreground">
-      Coming soon.
-    </div>
-  </DashboardLayout>
-);
+const DEMO_ID = "demo-neon-db";
 
-export default function SettingsPage() {
-  return <Placeholder title="Settings" desc="Configure connections and preferences." />;
+export default function SettingsIndexPage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    let targetId = DEMO_ID;
+    try {
+      const stored = localStorage.getItem("last_connection_id");
+      if (stored) targetId = stored;
+    } catch {
+      // ignore storage errors
+    }
+    router.replace(`/dashboard/settings/${encodeURIComponent(targetId)}`);
+  }, [router]);
+
+  return (
+    <DashboardLayout>
+      <div className="py-24 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="w-4 h-4 animate-spin text-primary" />
+        <span>Opening connection settings…</span>
+      </div>
+    </DashboardLayout>
+  );
 }

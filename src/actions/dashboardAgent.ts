@@ -27,6 +27,12 @@ import {
   type SavedDashboardDTO,
 } from "@/src/lib/intelligence/dashboard-types";
 import { loadSnapshotForAgent } from "@/src/lib/intelligence/chat-agent";
+import {
+  getCachedValue,
+  hashCachePayload,
+  invalidateConnectionCache,
+  setCachedValue,
+} from "@/src/lib/cache/cache";
 
 const getPostgres = async () => (await import("postgres")).default;
 const getMySQL = async () => (await import("mysql2/promise")).default;
@@ -55,13 +61,26 @@ export async function listDashboardsAction(
       return { success: false, data: [], error: "Unauthorized or connection not found." };
     }
 
+    const cacheHit = await getCachedValue<SavedDashboardDTO[]>(
+      resolved.userId,
+      resolved.id,
+      "dashboards",
+      "list",
+      120
+    );
+    if (cacheHit.hit) {
+      return { success: true, data: cacheHit.data };
+    }
+
     const rows = await db
       .select()
       .from(aiDashboards)
       .where(eq(aiDashboards.connectionId, resolved.id))
       .orderBy(desc(aiDashboards.isDefault), desc(aiDashboards.createdAt));
 
-    return { success: true, data: rows.map(toDTO) };
+    const dtos = rows.map(toDTO);
+    await setCachedValue(resolved.userId, resolved.id, "dashboards", "list", dtos, 120);
+    return { success: true, data: dtos };
   } catch (err: unknown) {
     return {
       success: false,
@@ -205,6 +224,7 @@ export async function generateDashboardFromPromptAction(
       })
       .returning();
 
+    await invalidateConnectionCache(resolved.userId, resolved.id);
     return { success: true, data: toDTO(inserted) };
   } catch (err: unknown) {
     return {
@@ -246,6 +266,7 @@ export async function rebuildDefaultDashboardAction(
         })
         .where(eq(aiDashboards.id, existing[0].id))
         .returning();
+      await invalidateConnectionCache(resolved.userId, resolved.id);
       return { success: true, data: toDTO(updated) };
     }
 
@@ -264,6 +285,7 @@ export async function rebuildDefaultDashboardAction(
         updatedAt: now,
       })
       .returning();
+    await invalidateConnectionCache(resolved.userId, resolved.id);
     return { success: true, data: toDTO(inserted) };
   } catch (err: unknown) {
     return {
@@ -282,6 +304,7 @@ export async function deleteDashboardAction(connectionId: string, dashboardId: s
       .delete(aiDashboards)
       .where(and(eq(aiDashboards.id, dashboardId), eq(aiDashboards.connectionId, resolved.id)));
 
+    await invalidateConnectionCache(resolved.userId, resolved.id);
     return { success: true };
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };
@@ -293,27 +316,30 @@ export type WidgetExecutionResult = {
   rows: Record<string, unknown>[];
   stats?: ChartLocalStats;
   appliedSql?: string;
+  cached?: "l1";
   error?: string;
 };
 
 /**
  * Executes ALL dashboard widget queries in ONE single Server Action round-trip
- * using ONE shared pooled DB connection and ONE auth check (eliminating the
- * sequential Next.js Server Action waterfall that makes multi-chart dashboards slow).
- * ZERO result rows are ever sent to any AI provider.
+ * using per-(user, connection) local LRU caching AND one pooled DB
+ * connection for misses. ZERO result rows are ever sent to any AI provider.
  */
 export async function executeDashboardWidgetsBatchAction(
   connectionId: string,
   widgets: DashboardWidgetSpec[],
-  filterValues: FilterValueMap = {}
+  filterValues: FilterValueMap = {},
+  options: { skipCache?: boolean; ttlSeconds?: number } = {}
 ): Promise<{
   success: boolean;
   results: Record<string, WidgetExecutionResult>;
+  cacheHits?: number;
   error?: string;
 }> {
   const results: Record<string, WidgetExecutionResult> = {};
+  let cacheHits = 0;
   if (!widgets || widgets.length === 0) {
-    return { success: true, results };
+    return { success: true, results, cacheHits: 0 };
   }
 
   try {
@@ -322,28 +348,54 @@ export async function executeDashboardWidgetsBatchAction(
       return { success: false, results, error: "Unauthorized or connection not found." };
     }
 
-    // Prepare & validate every query before touching the database
-    const prepared = widgets.map((widget) => {
-      const filtered = applyWidgetFilters(widget.sql, widget, filterValues, resolved.dialect);
-      const validation = validateReadOnlySql(filtered.sql, resolved.dialect);
-      if (!validation.valid) {
-        results[widget.id] = {
-          success: false,
-          rows: [],
-          error: `Blocked: ${validation.reason}`,
-        };
-        return null;
-      }
-      return {
-        widget,
-        params: filtered.params,
-        safeSql: enforceRowLimit(validation.normalizedSql, 250, resolved.dialect),
-      };
-    }).filter((item): item is NonNullable<typeof item> => item !== null);
+    const ttlSeconds = options.ttlSeconds ?? 180;
+
+    // Prepare, validate, and check per-(user, connection) local LRU cache before touching DB
+    const preparedWithNulls = await Promise.all(
+      widgets.map(async (widget) => {
+        const filtered = applyWidgetFilters(widget.sql, widget, filterValues, resolved.dialect);
+        const validation = validateReadOnlySql(filtered.sql, resolved.dialect);
+        if (!validation.valid) {
+          results[widget.id] = {
+            success: false,
+            rows: [],
+            error: `Blocked: ${validation.reason}`,
+          };
+          return null;
+        }
+        const safeSql = enforceRowLimit(validation.normalizedSql, 250, resolved.dialect);
+        const cacheKey = hashCachePayload({
+          widgetId: widget.id,
+          sql: safeSql,
+          params: filtered.params,
+        });
+
+        if (!options.skipCache) {
+          const hit = await getCachedValue<WidgetExecutionResult>(
+            resolved.userId,
+            resolved.id,
+            "widget",
+            cacheKey,
+            ttlSeconds
+          );
+          if (hit.hit && hit.data.success) {
+            cacheHits++;
+            results[widget.id] = { ...hit.data, cached: hit.source };
+            return null;
+          }
+        }
+
+        return { widget, params: filtered.params, safeSql, cacheKey };
+      })
+    );
+
+    const prepared = preparedWithNulls.filter((item): item is NonNullable<typeof item> => item !== null);
 
     if (prepared.length === 0) {
-      return { success: true, results };
+      return { success: true, results, cacheHits };
     }
+
+    const saveCacheTasks: Promise<void>[] = [];
 
     if (resolved.dialect === "postgres") {
       const postgres = await getPostgres();
@@ -351,7 +403,7 @@ export async function executeDashboardWidgetsBatchAction(
       const pool = postgres(resolved.uri, { ...opts, max: Math.min(8, Math.max(2, prepared.length)) });
       try {
         await Promise.all(
-          prepared.map(async ({ widget, params, safeSql }) => {
+          prepared.map(async ({ widget, params, safeSql, cacheKey }) => {
             try {
               const res = await pool.begin("read only", async (tx) => {
                 await tx.unsafe(`SET LOCAL statement_timeout = ${DEFAULT_QUERY_TIMEOUT_MS}`);
@@ -359,7 +411,11 @@ export async function executeDashboardWidgetsBatchAction(
               });
               const rows: Record<string, unknown>[] = JSON.parse(JSON.stringify(res));
               const stats = computeChartStats(rows, widget.xKey, widget.yKey);
-              results[widget.id] = { success: true, rows, stats, appliedSql: safeSql };
+              const payload: WidgetExecutionResult = { success: true, rows, stats, appliedSql: safeSql };
+              results[widget.id] = payload;
+              saveCacheTasks.push(
+                setCachedValue(resolved.userId, resolved.id, "widget", cacheKey, payload, ttlSeconds)
+              );
             } catch (err: unknown) {
               results[widget.id] = {
                 success: false,
@@ -382,12 +438,16 @@ export async function executeDashboardWidgetsBatchAction(
       });
       try {
         await Promise.all(
-          prepared.map(async ({ widget, params, safeSql }) => {
+          prepared.map(async ({ widget, params, safeSql, cacheKey }) => {
             try {
               const [res] = await pool.execute(safeSql, params as never[]);
               const rows: Record<string, unknown>[] = JSON.parse(JSON.stringify(res));
               const stats = computeChartStats(rows, widget.xKey, widget.yKey);
-              results[widget.id] = { success: true, rows, stats, appliedSql: safeSql };
+              const payload: WidgetExecutionResult = { success: true, rows, stats, appliedSql: safeSql };
+              results[widget.id] = payload;
+              saveCacheTasks.push(
+                setCachedValue(resolved.userId, resolved.id, "widget", cacheKey, payload, ttlSeconds)
+              );
             } catch (err: unknown) {
               results[widget.id] = {
                 success: false,
@@ -414,7 +474,7 @@ export async function executeDashboardWidgetsBatchAction(
       });
       await new Promise<void>((res, rej) => connection.connect((err) => (err ? rej(err) : res())));
       try {
-        for (const { widget, params, safeSql } of prepared) {
+        for (const { widget, params, safeSql, cacheKey } of prepared) {
           try {
             const res = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
               connection.execute({
@@ -426,7 +486,11 @@ export async function executeDashboardWidgetsBatchAction(
             });
             const rows: Record<string, unknown>[] = JSON.parse(JSON.stringify(res));
             const stats = computeChartStats(rows, widget.xKey, widget.yKey);
-            results[widget.id] = { success: true, rows, stats, appliedSql: safeSql };
+            const payload: WidgetExecutionResult = { success: true, rows, stats, appliedSql: safeSql };
+            results[widget.id] = payload;
+            saveCacheTasks.push(
+              setCachedValue(resolved.userId, resolved.id, "widget", cacheKey, payload, ttlSeconds)
+            );
           } catch (err: unknown) {
             results[widget.id] = {
               success: false,
@@ -441,7 +505,8 @@ export async function executeDashboardWidgetsBatchAction(
       }
     }
 
-    return { success: true, results };
+    await Promise.allSettled(saveCacheTasks);
+    return { success: true, results, cacheHits };
   } catch (err: unknown) {
     return {
       success: false,
