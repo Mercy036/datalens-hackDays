@@ -34,6 +34,10 @@ import { useState, useEffect, createContext, useContext } from "react";
 import { authClient } from "@/src/components/landing/auth";
 import { getUserConnections } from "@/src/actions/db";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
+import {
+  getFirstAllowedRoute,
+  type SidebarFeatureKey,
+} from "@/src/lib/security/rbac";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
 import { SourceSwitcher } from "./SourceSwitcher";
 import { clearClientCacheScope, getClientCache, setClientCache } from "@/src/lib/cache/client-cache";
@@ -139,15 +143,13 @@ const DashboardLayout = ({
     const load = (force = false) => {
       if (!force) {
         const cached = connectionsCache.get(userId);
-        if (cached && Date.now() - cached.fetchedAt < CONNECTIONS_CACHE_TTL_MS) {
+        if (cached && Date.now() - cached.fetchedAt < 5_000) {
           setConnections(cached.data);
           return;
         }
         const persisted = getClientCache<SafeConnectionDTO[]>(userId, "connections", "list");
         if (persisted && persisted.length > 0) {
           setConnections(persisted);
-          connectionsCache.set(userId, { data: persisted, fetchedAt: Date.now() });
-          return;
         }
       } else {
         clearClientCacheScope(userId, "connections");
@@ -156,7 +158,7 @@ const DashboardLayout = ({
         if (cancelled) return;
         if (res.success && res.data) {
           connectionsCache.set(userId, { data: res.data, fetchedAt: Date.now() });
-          setClientCache(userId, "connections", "list", res.data, 120);
+          setClientCache(userId, "connections", "list", res.data, 60);
           setConnections(res.data);
         }
       });
@@ -164,12 +166,15 @@ const DashboardLayout = ({
 
     load(false);
     const onRefresh = () => load(true);
+    const onFocus = () => load(true);
     window.addEventListener("datalens:connections-updated", onRefresh);
+    window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
       window.removeEventListener("datalens:connections-updated", onRefresh);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [session?.user?.id]);
+  }, [session?.user?.id, pathname]);
 
   const handleSwitchDatabase = (newConnId: string) => {
     if (!newConnId) return;
@@ -205,12 +210,30 @@ const DashboardLayout = ({
   };
 
   const activeConnection = connections.find((c) => c.id === lastConnId) ?? null;
+  const isRbacRestricted = Boolean(
+    activeConnection && !activeConnection.isOwner && activeConnection.rbacEnabled
+  );
+  const allowedFeatureSet = isRbacRestricted
+    ? new Set<string>(activeConnection?.allowedFeatures ?? [])
+    : null;
 
-  const navGroups = [
+  const rawNavGroups: Array<{
+    label: string;
+    items: Array<{
+      featureKey?: SidebarFeatureKey;
+      label: string;
+      desc: string;
+      icon: typeof LayoutDashboard;
+      path: string;
+      base: string;
+      exact?: boolean;
+    }>;
+  }> = [
     {
       label: "Workspace",
       items: [
         {
+          featureKey: "dashboard",
           label: "Dashboard",
           desc: "Auto-built charts, filters, prompt builder, and per-chart Q&A",
           icon: LayoutDashboard,
@@ -219,6 +242,7 @@ const DashboardLayout = ({
           exact: true,
         },
         {
+          featureKey: "chat",
           label: "Chat",
           desc: "Ask questions about your schema in Zero-Row Privacy Mode",
           icon: MessageSquare,
@@ -226,6 +250,7 @@ const DashboardLayout = ({
           base: "/dashboard/chat",
         },
         {
+          featureKey: "studio",
           label: "SQL Studio",
           desc: "Unified Visual SQL, AI diagram builder, SQL editor, results & charts",
           icon: Workflow,
@@ -238,6 +263,7 @@ const DashboardLayout = ({
       label: "Intelligence",
       items: [
         {
+          featureKey: "intelligence",
           label: "Semantics",
           desc: "Business domains, entity classifications, review queue & coverage",
           icon: Layers,
@@ -245,6 +271,7 @@ const DashboardLayout = ({
           base: "/dashboard/intelligence",
         },
         {
+          featureKey: "tables",
           label: "Tables",
           desc: "Tables, columns, indexes, and Data Dictionary",
           icon: Table2,
@@ -252,6 +279,7 @@ const DashboardLayout = ({
           base: "/dashboard/tables",
         },
         {
+          featureKey: "glossary",
           label: "Glossary",
           desc: "Business terms, synonyms, and definitions",
           icon: BookOpen,
@@ -259,6 +287,7 @@ const DashboardLayout = ({
           base: "/dashboard/glossary",
         },
         {
+          featureKey: "metrics",
           label: "Metrics",
           desc: "Reusable Metric Registry, dependencies & impact scan",
           icon: Sigma,
@@ -271,6 +300,7 @@ const DashboardLayout = ({
       label: "Engineering",
       items: [
         {
+          featureKey: "performance",
           label: "Performance",
           desc: "EXPLAIN plan analyzer, bottlenecks & index suggestions",
           icon: Gauge,
@@ -278,6 +308,7 @@ const DashboardLayout = ({
           base: "/dashboard/performance",
         },
         {
+          featureKey: "lineage",
           label: "Lineage",
           desc: "Entity-relationship diagram and column lineage",
           icon: GitBranch,
@@ -285,6 +316,7 @@ const DashboardLayout = ({
           base: "/dashboard/lineage",
         },
         {
+          featureKey: "quality",
           label: "Quality",
           desc: "Deterministic structural health audit",
           icon: BarChart3,
@@ -292,6 +324,7 @@ const DashboardLayout = ({
           base: "/dashboard/quality",
         },
         {
+          featureKey: "changes",
           label: "Changes",
           desc: "Versioned schema snapshots and structural diffs",
           icon: GitCommitHorizontal,
@@ -299,6 +332,7 @@ const DashboardLayout = ({
           base: "/dashboard/changes",
         },
         {
+          featureKey: "playground",
           label: "Playground",
           desc: "Simulate schema changes and new links",
           icon: Gamepad2,
@@ -306,6 +340,7 @@ const DashboardLayout = ({
           base: "/dashboard/playground",
         },
         {
+          featureKey: "impact",
           label: "Impact",
           desc: "Preview downstream blast radius",
           icon: ShieldAlert,
@@ -318,6 +353,7 @@ const DashboardLayout = ({
       label: "Governance",
       items: [
         {
+          featureKey: "evaluations",
           label: "Evaluations",
           desc: "Real AI evaluation runs & regression history",
           icon: FlaskConical,
@@ -326,12 +362,13 @@ const DashboardLayout = ({
         },
         {
           label: "Team",
-          desc: "Workspace roles, comments & audit trail",
+          desc: "Team members, RBAC permissions, and doc discussions",
           icon: Users,
           path: `/dashboard/team/${encodeURIComponent(lastConnId)}`,
           base: "/dashboard/team",
         },
         {
+          featureKey: "integrations",
           label: "MCP",
           desc: "MCP server config, provider status, and privacy policy",
           icon: Plug,
@@ -340,7 +377,7 @@ const DashboardLayout = ({
         },
         {
           label: "Settings",
-          desc: "Connection metadata, onboarding stages, and delete connection",
+          desc: "User profile, account details, connection settings, and delete connection",
           icon: Settings,
           path: `/dashboard/settings/${encodeURIComponent(lastConnId)}`,
           base: "/dashboard/settings",
@@ -348,6 +385,27 @@ const DashboardLayout = ({
       ],
     },
   ];
+
+  const navGroups = allowedFeatureSet
+    ? rawNavGroups
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((i) => !i.featureKey || allowedFeatureSet.has(i.featureKey)),
+        }))
+        .filter((g) => g.items.length > 0)
+    : rawNavGroups;
+
+  const currentNavItem = rawNavGroups
+    .flatMap((g) => g.items)
+    .find((item) => (item.exact ? pathname === item.base : pathname.startsWith(item.base)));
+  const isRouteBlocked = Boolean(
+    allowedFeatureSet &&
+      currentNavItem?.featureKey &&
+      !allowedFeatureSet.has(currentNavItem.featureKey)
+  );
+  const fallbackAllowedRoute = activeConnection
+    ? getFirstAllowedRoute(activeConnection.id, activeConnection.allowedFeatures)
+    : "/dashboard";
 
   const showLabels = !collapsed || isMobileMenuOpen;
   const userInitials = getInitials(session?.user?.name, session?.user?.email);
@@ -600,7 +658,7 @@ const DashboardLayout = ({
                 : "max-w-[1680px] p-4 sm:p-6 lg:px-7 lg:py-6"
             )}
           >
-            {activeConnection?.needsReconnect && pathname !== "/dashboard" && (
+            {activeConnection?.needsReconnect && pathname !== "/dashboard" && !isRouteBlocked && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
                 <span>
                   <strong>{activeConnection.name}</strong> was encrypted with a different key — metadata pages remain available, but reconnect it once to restore live SQL queries.
@@ -613,7 +671,29 @@ const DashboardLayout = ({
                 </Link>
               </div>
             )}
-            {children}
+            {isRouteBlocked ? (
+              <div className="max-w-lg mx-auto my-20 rounded-2xl border border-border/70 bg-card/70 p-8 text-center space-y-4">
+                <div className="w-11 h-11 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-5 h-5 text-amber-500" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-lg font-semibold tracking-tight">Access Restricted</h2>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Your current stage (<strong>{activeConnection?.roleName || "Member"}</strong>) on{" "}
+                    <strong>{activeConnection?.name}</strong> does not include access to{" "}
+                    <strong>{currentNavItem?.label}</strong>. Ask the connection owner to update your stage permissions.
+                  </p>
+                </div>
+                <Link
+                  href={fallbackAllowedRoute}
+                  className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition-opacity"
+                >
+                  Go to Allowed Workspace
+                </Link>
+              </div>
+            ) : (
+              children
+            )}
           </div>
         </main>
       </div>

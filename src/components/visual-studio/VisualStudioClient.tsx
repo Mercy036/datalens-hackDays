@@ -943,31 +943,31 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
         </div>
       </div>
 
-      {/* Slim AI Command Bar */}
+      {/* High-Visibility AI Diagram Command Bar */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           handleAiBuild();
         }}
-        className="flex items-center gap-2"
+        className="flex items-center gap-2 rounded-xl border border-primary/35 bg-background/95 dark:bg-zinc-900/90 px-2.5 py-1.5 shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 transition-all"
       >
-        <div className="relative flex-1">
-          <Sparkles className="w-3.5 h-3.5 text-primary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder='Ask AI to build the diagram — e.g. "Show top 10 employees by highest salary with department name"'
-            className="w-full h-8 pl-9 pr-3 rounded-lg bg-secondary/45 text-xs text-foreground placeholder:text-muted-foreground outline-none focus:ring-1 focus:ring-primary/45"
-          />
-        </div>
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 text-primary text-[10.5px] font-semibold uppercase tracking-wider shrink-0">
+          <Sparkles className="w-3 h-3" />
+          Ask AI
+        </span>
+        <input
+          value={aiPrompt}
+          onChange={(e) => setAiPrompt(e.target.value)}
+          placeholder='Ask AI to build your diagram — e.g. "Show top 10 employees by highest salary with department name"'
+          className="flex-1 h-8 px-1.5 bg-transparent text-xs sm:text-[13px] text-foreground placeholder:text-muted-foreground/85 outline-none"
+        />
         <Button
           type="submit"
           size="sm"
-          variant="secondary"
           disabled={aiLoading || !aiPrompt.trim()}
-          className="h-8 px-3 gap-1.5 rounded-lg text-xs font-medium text-primary hover:bg-primary/10 shrink-0"
+          className="h-8 px-3.5 gap-1.5 rounded-lg text-xs font-semibold shrink-0 shadow-xs"
         >
-          {aiLoading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+          {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
           Build Diagram
         </Button>
       </form>

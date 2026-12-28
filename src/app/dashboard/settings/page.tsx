@@ -4,22 +4,58 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
+import { authClient } from "@/src/components/landing/auth";
+import { getUserConnections } from "@/src/actions/db";
 
 const DEMO_ID = "demo-neon-db";
 
 export default function SettingsIndexPage() {
   const router = useRouter();
+  const { data: session, isPending } = authClient.useSession();
 
   useEffect(() => {
-    let targetId = DEMO_ID;
-    try {
-      const stored = localStorage.getItem("last_connection_id");
-      if (stored) targetId = stored;
-    } catch {
-      // ignore storage errors
-    }
-    router.replace(`/dashboard/settings/${encodeURIComponent(targetId)}`);
-  }, [router]);
+    if (isPending) return;
+    let cancelled = false;
+
+    const resolveTarget = async () => {
+      let storedId: string | null = null;
+      try {
+        storedId = localStorage.getItem("last_connection_id");
+      } catch {
+        // ignore storage errors
+      }
+
+      let targetId = storedId || DEMO_ID;
+
+      if (session?.user?.id) {
+        try {
+          const res = await getUserConnections(session.user.id);
+          if (res.success && res.data && res.data.length > 0) {
+            const match = storedId ? res.data.find((c) => c.id === storedId) : null;
+            targetId = match ? match.id : res.data[0].id;
+            try {
+              localStorage.setItem("last_connection_id", targetId);
+            } catch {
+              // ignore
+            }
+          } else if (storedId && storedId !== DEMO_ID) {
+            targetId = DEMO_ID;
+          }
+        } catch {
+          // keep fallback targetId
+        }
+      }
+
+      if (!cancelled) {
+        router.replace(`/dashboard/settings/${encodeURIComponent(targetId)}`);
+      }
+    };
+
+    resolveTarget();
+    return () => {
+      cancelled = true;
+    };
+  }, [router, session?.user?.id, isPending]);
 
   return (
     <DashboardLayout>

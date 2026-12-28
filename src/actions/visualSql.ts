@@ -198,7 +198,7 @@ export async function executeVisualQueryAction(
 
     const execRes = await runCustomQuery(
       resolved.id,
-      resolved.userId ?? undefined,
+      undefined,
       validation.safeSql,
       params,
       { maxRows, timeoutMs: options.timeoutMs ?? 15_000 }

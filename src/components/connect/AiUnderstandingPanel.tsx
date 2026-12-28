@@ -87,6 +87,12 @@ export function AiUnderstandingPanel({
   const [isGenerating, setIsGenerating] = useState(false);
   const [genSteps, setGenSteps] = useState<GenerationProgressStep[] | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
+  const [genProgress, setGenProgress] = useState<{
+    percent: number;
+    label: string;
+    detail: string;
+    elapsedSec: number;
+  } | null>(null);
 
   const [newTerm, setNewTerm] = useState("");
   const [newTermDef, setNewTermDef] = useState("");
@@ -162,14 +168,52 @@ export function AiUnderstandingPanel({
     setIsGenerating(true);
     setGenError(null);
     setGenSteps(null);
+    const progressId = crypto.randomUUID();
+    const startedAt = Date.now();
+    setGenProgress({
+      percent: 10,
+      label: "Saving approved understanding",
+      detail: "Validating finalized schema notes, metrics & business rules…",
+      elapsedSec: 0,
+    });
+    const timer = setInterval(async () => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      try {
+        const pRes = await fetch(`/api/connect/progress?id=${encodeURIComponent(progressId)}`);
+        if (pRes.ok) {
+          const payload = await pRes.json();
+          if (payload?.progress) {
+            setGenProgress({
+              percent: payload.progress.percent,
+              label: payload.progress.label,
+              detail: payload.progress.detail,
+              elapsedSec,
+            });
+            return;
+          }
+        }
+      } catch {
+        // retry on next tick
+      }
+      setGenProgress((prev) => (prev ? { ...prev, elapsedSec } : prev));
+    }, 450);
+
     try {
-      const res = await approveAndGenerateWorkspaceAction(session.connectionId, draft);
+      const res = await approveAndGenerateWorkspaceAction(session.connectionId, draft, progressId);
+      clearInterval(timer);
       setGenSteps(res.steps);
       if (!res.success) {
+        setGenProgress(null);
         setGenError(res.error || "Workspace generation failed.");
         setIsGenerating(false);
         return;
       }
+      setGenProgress({
+        percent: 100,
+        label: "Workspace ready",
+        detail: "All schema intelligence artifacts generated.",
+        elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+      });
       try {
         localStorage.setItem("last_connection_id", session.connectionId);
         window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
@@ -179,6 +223,8 @@ export function AiUnderstandingPanel({
       toast.success("Workspace generated from your approved understanding!");
       setIsGenerating(false);
     } catch (err: unknown) {
+      clearInterval(timer);
+      setGenProgress(null);
       setGenError(err instanceof Error ? err.message : "Failed to generate workspace.");
       setIsGenerating(false);
     }
@@ -1271,6 +1317,27 @@ export function AiUnderstandingPanel({
       {genError && (
         <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
           {genError}
+        </div>
+      )}
+
+      {isGenerating && genProgress && (
+        <div className="rounded-2xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-foreground flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+              {genProgress.label}
+            </span>
+            <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
+              {genProgress.percent}% · {genProgress.elapsedSec}s
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
+              style={{ width: `${genProgress.percent}%` }}
+            />
+          </div>
+          <p className="text-[11px] text-muted-foreground">{genProgress.detail}</p>
         </div>
       )}
 

@@ -321,6 +321,11 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
     }
   }, [session, authLoading]);
 
+  const relationsRef = useRef<Relation[]>([]);
+  useEffect(() => {
+    relationsRef.current = relations;
+  }, [relations]);
+
   const highlightedColumns = useMemo(() => {
     const set = new Set<string>();
     if (!selectedColumn || !lineageInfo) return set;
@@ -333,10 +338,11 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
   const handleColumnClick = useCallback(async (table: string, column: string) => {
     setSelectedColumn({ table, column });
     const computeLocal = () => {
-      const upstream = relations
+      const currentRels = relationsRef.current;
+      const upstream = currentRels
         .filter((r) => r.target_table === table && r.target_column === column)
         .map((r) => ({ table: r.source_table, column: r.source_column }));
-      const downstream = relations
+      const downstream = currentRels
         .filter((r) => r.source_table === table && r.source_column === column)
         .map((r) => ({ table: r.target_table, column: r.target_column }));
       return {
@@ -360,7 +366,7 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
       setLineageInfo(computeLocal());
     }
     setLoadingLineage(false);
-  }, [decodedConnectionId, relations]);
+  }, [decodedConnectionId]);
 
   const buildGraph = useCallback((
     tableGroups: Record<string, { name: string; isFk: boolean; isPk: boolean }[]>,
@@ -518,27 +524,29 @@ export default function LineageDynamicPage({ params }: { params: Promise<{ conne
         });
 
         tableSchemasRef.current = newTableSchemas;
+        relationsRef.current = rels;
         setTableSchemas(newTableSchemas);
         setRelations(rels);
         setTableGroups(newTableGroups);
-        buildGraph(newTableGroups, rels, viewMode, handleColumnClick, highlightedColumns, selectedColumn);
+        buildGraph(newTableGroups, rels, viewMode, handleColumnClick, new Set(), null);
       }
     } catch (err) {
       console.error("Lineage Error:", err);
     } finally {
       setLoading(false);
     }
-  }, [session, viewMode, handleColumnClick, highlightedColumns, selectedColumn, buildGraph]);
+  }, [buildGraph, handleColumnClick, viewMode]);
 
-  // Load initial graph on connectionId load
+  // Fetch schema & relations ONLY when the active connection changes (prevents infinite refetch loop)
   useEffect(() => {
     if (decodedConnectionId && !authLoading) {
       visualizeLineage(decodedConnectionId);
     }
-  }, [decodedConnectionId, authLoading, visualizeLineage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decodedConnectionId, authLoading]);
 
   useEffect(() => {
-    if (!decodedConnectionId || relations.length === 0 || Object.keys(tableGroups).length === 0) return;
+    if (!decodedConnectionId || Object.keys(tableGroups).length === 0) return;
     buildGraph(tableGroups, relations, viewMode, handleColumnClick, highlightedColumns, selectedColumn);
   }, [viewMode, highlightedColumns, selectedColumn, relations, tableGroups, buildGraph, handleColumnClick, decodedConnectionId]);
 
