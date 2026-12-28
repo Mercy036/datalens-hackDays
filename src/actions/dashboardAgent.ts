@@ -3,7 +3,11 @@
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/src/db";
 import { aiDashboards } from "@/src/db/schema";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  DEMO_CONNECTION_ID,
+  requireWorkspacePermission,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
   enforceRowLimit,
@@ -195,9 +199,9 @@ export async function generateDashboardFromPromptAction(
   prompt: string
 ): Promise<{ success: boolean; data?: SavedDashboardDTO; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const resolved = await requireWorkspacePermission(connectionId, "manage_dashboards");
     if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
+      return { success: false, error: "Unauthorized or insufficient role to manage dashboards." };
     }
 
     const snapshot = await loadSnapshotForAgent(resolved);
@@ -239,9 +243,9 @@ export async function rebuildDefaultDashboardAction(
   connectionId: string
 ): Promise<{ success: boolean; data?: SavedDashboardDTO; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const resolved = await requireWorkspacePermission(connectionId, "manage_dashboards");
     if (!resolved) {
-      return { success: false, error: "Unauthorized or connection not found." };
+      return { success: false, error: "Unauthorized or insufficient role to manage dashboards." };
     }
 
     const snapshot = await loadSnapshotForAgent(resolved);
@@ -298,8 +302,8 @@ export async function rebuildDefaultDashboardAction(
 
 export async function deleteDashboardAction(connectionId: string, dashboardId: string) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    const resolved = await requireWorkspacePermission(connectionId, "manage_dashboards");
+    if (!resolved) return { success: false, error: "Unauthorized or insufficient role." };
 
     await db
       .delete(aiDashboards)
@@ -629,9 +633,12 @@ export async function executeInlineChatSqlAction(
 }> {
   const started = Date.now();
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const resolved = isDemo
+      ? await resolveAuthorizedConnection(connectionId)
+      : await requireWorkspacePermission(connectionId, "execute_sql");
     if (!resolved) {
-      return { success: false, rows: [], error: "Unauthorized or connection not found." };
+      return { success: false, rows: [], error: "Unauthorized or insufficient role to execute SQL." };
     }
 
     // Schema-only uploads / bridge metadata syncs have no live reachable DB URI

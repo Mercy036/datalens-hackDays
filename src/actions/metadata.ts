@@ -4,7 +4,11 @@ import { db } from "../db";
 import { entities, fields, relationships } from "../db/schema";
 import { revalidatePath } from "next/cache";
 import { eq, inArray } from "drizzle-orm";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  DEMO_CONNECTION_ID,
+  requireWorkspacePermission,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
 import { scanDatabase, type ScanOptions } from "@/src/lib/intelligence/scanner";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
 
@@ -17,9 +21,12 @@ export async function scanAndPersistConnection(
   options: ScanOptions = {}
 ) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const resolved = isDemo
+      ? await resolveAuthorizedConnection(connectionId)
+      : await requireWorkspacePermission(connectionId, "manage_connections");
     if (!resolved) {
-      return { success: false as const, error: "Unauthorized or connection not found." };
+      return { success: false as const, error: "Unauthorized or insufficient role to scan connection." };
     }
 
     const scanResult = await scanDatabase(resolved.id, resolved.uri, options);

@@ -28,11 +28,11 @@ describe("Phase 1 Auth, Privacy & Hygiene Verification", () => {
     assert.equal(impact.includes("NEXT_PUBLIC_FALLBACK_URI"), false);
   });
 
-  it("disables adding team members until Workspace RBAC ships", async () => {
+  it("requires auth and workspace manage_team permission to add team members", async () => {
     const { addWorkspaceMemberAction } = await import("../../../actions/enterprise");
     const res = await addWorkspaceMemberAction("conn-1", "x@example.com", "admin");
     assert.equal(res.success, false);
-    assert.match(res.error ?? "", /temporarily disabled/i);
+    assert.match(res.error ?? "", /unauthorized/i);
   });
 
   it("rejects unauthenticated and wrong-user calls across hardened db.ts actions", async () => {

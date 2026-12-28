@@ -10,7 +10,10 @@ import {
   qualityFindings,
   schemaScans,
 } from "@/src/db/schema";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  requireWorkspacePermission,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
 import { loadSnapshotForAgent } from "@/src/lib/intelligence/chat-agent";
 import {
   classifyColumnSemantics,
@@ -194,10 +197,9 @@ export async function reviewTableDocumentationAction(input: {
   entityCategory?: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(input.connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
-    if (resolved.isDemo) {
-      return { success: false, error: "Connect your own database to persist documentation reviews." };
+    const resolved = await requireWorkspacePermission(input.connectionId, "approve_docs");
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to review documentation." };
     }
 
     const [existing] = await db
@@ -310,10 +312,9 @@ export async function upsertGlossaryTermAction(input: {
   status?: "draft" | "approved";
 }): Promise<{ success: boolean; data?: GlossaryTermDTO; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(input.connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
-    if (resolved.isDemo) {
-      return { success: false, error: "Connect your own database to save custom glossary terms." };
+    const resolved = await requireWorkspacePermission(input.connectionId, "edit_glossary");
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or insufficient role to edit glossary terms." };
     }
     if (!input.term.trim() || !input.definition.trim()) {
       return { success: false, error: "Term and definition are required." };
@@ -385,8 +386,8 @@ export async function deleteGlossaryTermAction(
   termId: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId);
-    if (!resolved) return { success: false, error: "Unauthorized." };
+    const resolved = await requireWorkspacePermission(connectionId, "edit_glossary");
+    if (!resolved) return { success: false, error: "Unauthorized or insufficient role." };
     await db
       .delete(glossaryTerms)
       .where(and(eq(glossaryTerms.id, termId), eq(glossaryTerms.connectionId, resolved.id)));
