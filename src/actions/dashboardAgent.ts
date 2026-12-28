@@ -15,6 +15,11 @@ import {
 } from "@/src/lib/security/sql-safety";
 import { getMySQLDriverOptions, getPostgresDriverOptions } from "@/src/lib/security/network";
 import { assertNoRowLevelData, generateGeminiText } from "@/src/lib/intelligence/ai";
+import {
+  buildFocusPromptSection,
+  DashboardFocusSelectionSchema,
+  type DashboardFocusSelection,
+} from "@/src/lib/intelligence/dashboard-intent";
 import { generateDashboardWithAgent } from "@/src/lib/intelligence/dashboard-agent";
 import {
   applyWidgetFilters,
@@ -196,7 +201,8 @@ export async function getOrCreateDefaultDashboardAction(
  */
 export async function generateDashboardFromPromptAction(
   connectionId: string,
-  prompt: string
+  prompt: string,
+  focusConfig?: DashboardFocusSelection
 ): Promise<{ success: boolean; data?: SavedDashboardDTO; error?: string }> {
   try {
     const resolved = await requireWorkspacePermission(connectionId, "manage_dashboards");
@@ -209,7 +215,16 @@ export async function generateDashboardFromPromptAction(
       return { success: false, error: "No database metadata available for this connection." };
     }
 
-    const spec: DashboardSpec = await generateDashboardWithAgent(snapshot, prompt);
+    let combinedPrompt = prompt.trim();
+    if (focusConfig) {
+      const parsedFocus = DashboardFocusSelectionSchema.parse(focusConfig);
+      const focusSection = buildFocusPromptSection(parsedFocus);
+      if (focusSection) {
+        combinedPrompt = `${combinedPrompt || "Build a tailored analytical dashboard focused on the user's selected tables, features, tags, and combinations."}\n${focusSection}`;
+      }
+    }
+
+    const spec: DashboardSpec = await generateDashboardWithAgent(snapshot, combinedPrompt);
     const id = crypto.randomUUID();
     const now = new Date();
 

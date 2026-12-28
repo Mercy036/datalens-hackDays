@@ -20,6 +20,7 @@ import {
   type ContextualIntentSuggestions,
   type DashboardIntentConfig,
   type ExtractedGoalInterpretation,
+  type SchemaExplorerSummary,
 } from "@/src/lib/intelligence/dashboard-intent";
 import {
   DatabaseUnderstandingSchema,
@@ -35,6 +36,7 @@ export async function getDashboardIntentContextAction(connectionId: string): Pro
     dialect: string;
     environment: string;
     understanding: DatabaseUnderstanding | null;
+    schemaContext: SchemaExplorerSummary;
     suggestions: ContextualIntentSuggestions;
     existingConfig: DashboardIntentConfig | null;
     existingVersion: number;
@@ -63,6 +65,63 @@ export async function getDashboardIntentContextAction(connectionId: string): Pro
 
     const suggestions = deriveContextualIntentSuggestions(understanding);
 
+    let schemaContext: SchemaExplorerSummary = { tables: [], relationships: [] };
+    try {
+      const snapshot = await loadSnapshotForAgent(resolved);
+      if (snapshot && snapshot.tables.length > 0) {
+        const purposeMap = new Map<string, string>();
+        for (const ut of understanding?.tables ?? []) {
+          purposeMap.set(ut.name, ut.purpose);
+          purposeMap.set(`${ut.schema}.${ut.name}`, ut.purpose);
+        }
+        schemaContext = {
+          tables: snapshot.tables.map((t) => ({
+            schema: t.schema,
+            name: t.name,
+            fullName: `${t.schema}.${t.name}`,
+            purpose: purposeMap.get(`${t.schema}.${t.name}`) ?? purposeMap.get(t.name) ?? undefined,
+            columns: t.columns.map((c) => ({
+              name: c.name,
+              dataType: c.dataType,
+              isPrimaryKey: c.isPrimaryKey,
+              isForeignKey: c.isForeignKey,
+            })),
+          })),
+          relationships: snapshot.relationships.map((r) => ({
+            sourceTable: r.sourceTable,
+            sourceColumn: r.sourceColumn,
+            targetTable: r.targetTable,
+            targetColumn: r.targetColumn,
+          })),
+        };
+      }
+    } catch {
+      schemaContext = { tables: [], relationships: [] };
+    }
+
+    if (schemaContext.tables.length === 0 && understanding && understanding.tables.length > 0) {
+      schemaContext = {
+        tables: understanding.tables.map((t) => ({
+          schema: t.schema,
+          name: t.name,
+          fullName: `${t.schema}.${t.name}`,
+          purpose: t.purpose,
+          columns: t.columns.map((c) => ({
+            name: c.name,
+            dataType: c.dataType,
+            isPrimaryKey: c.isPrimaryKey,
+            isForeignKey: c.isForeignKey,
+          })),
+        })),
+        relationships: (understanding.relationships ?? []).map((r) => ({
+          sourceTable: r.sourceTable,
+          sourceColumn: r.sourceColumn,
+          targetTable: r.targetTable,
+          targetColumn: r.targetColumn,
+        })),
+      };
+    }
+
     let existingConfig: DashboardIntentConfig | null = null;
     let existingVersion = 0;
     if (!resolved.isDemo) {
@@ -89,6 +148,7 @@ export async function getDashboardIntentContextAction(connectionId: string): Pro
         dialect: resolved.dialect,
         environment: resolved.environment,
         understanding,
+        schemaContext,
         suggestions,
         existingConfig,
         existingVersion,

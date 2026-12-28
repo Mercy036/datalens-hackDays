@@ -31,7 +31,9 @@ import {
 import type {
   ContextualIntentSuggestions,
   DashboardIntentConfig,
+  SchemaExplorerSummary,
 } from "@/src/lib/intelligence/dashboard-intent";
+import { TableCombinationBuilder } from "./TableCombinationBuilder";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { cn } from "@/src/lib/utils";
@@ -98,11 +100,12 @@ const ANALYSIS_OPTIONS = [
 
 const STEP_SECTIONS = [
   { id: "objectives", label: "Objectives", short: "A" },
-  { id: "audience", label: "Audience", short: "B" },
-  { id: "visuals", label: "Visualizations", short: "C" },
-  { id: "metrics", label: "Metrics", short: "D" },
-  { id: "analytics", label: "Dimensions & Time", short: "E" },
-  { id: "final", label: "Preferences", short: "F" },
+  { id: "combine", label: "Tables & Joins", short: "B" },
+  { id: "audience", label: "Audience", short: "C" },
+  { id: "visuals", label: "Visualizations", short: "D" },
+  { id: "metrics", label: "Metrics", short: "E" },
+  { id: "analytics", label: "Dimensions & Time", short: "F" },
+  { id: "final", label: "Preferences", short: "G" },
 ] as const;
 
 type StepId = (typeof STEP_SECTIONS)[number]["id"];
@@ -116,6 +119,7 @@ export function DashboardIntentPanel({
   connectionName,
   dialect,
   environment,
+  schemaContext,
   suggestions,
   initialConfig,
 }: {
@@ -123,6 +127,7 @@ export function DashboardIntentPanel({
   connectionName: string;
   dialect: string;
   environment: string;
+  schemaContext: SchemaExplorerSummary;
   suggestions: ContextualIntentSuggestions;
   initialConfig: DashboardIntentConfig;
 }) {
@@ -390,7 +395,39 @@ export function DashboardIntentPanel({
                   </div>
                 )}
 
-                {/* SECTION B: AUDIENCE & DETAIL */}
+                {/* SECTION B: DATA FOCUS, PRIORITY FEATURES & TABLE COMBINATIONS */}
+                {activeStep === "combine" && (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-base font-semibold">
+                        Choose your priority tables, features &amp; combinations
+                      </h2>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Tell DataLens which tables and columns matter most, add custom tags, and explicitly connect tables together with your preferred chart or table type.
+                      </p>
+                    </div>
+                    <TableCombinationBuilder
+                      schema={schemaContext}
+                      value={{
+                        preferredTables: config.preferredTables,
+                        preferredColumns: config.preferredColumns,
+                        customTags: config.customTags,
+                        tableCombinations: config.tableCombinations,
+                      }}
+                      onChange={(nextFocus) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          preferredTables: nextFocus.preferredTables,
+                          preferredColumns: nextFocus.preferredColumns,
+                          customTags: nextFocus.customTags,
+                          tableCombinations: nextFocus.tableCombinations,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* SECTION C: AUDIENCE & DETAIL */}
                 {activeStep === "audience" && (
                   <div className="space-y-5">
                     <div>
@@ -814,6 +851,23 @@ export function DashboardIntentPanel({
                     <span className="text-[10px] text-muted-foreground">+{config.objectives.length - 4}</span>
                   )}
                 </div>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Data Focus &amp; Joins</p>
+                <p className="font-medium mt-0.5">
+                  {config.preferredTables.length} priority table{config.preferredTables.length !== 1 ? "s" : ""} ·{" "}
+                  {config.preferredColumns.length} field{config.preferredColumns.length !== 1 ? "s" : ""} ·{" "}
+                  {config.tableCombinations.length} combo{config.tableCombinations.length !== 1 ? "s" : ""}
+                </p>
+                {config.customTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {config.customTags.slice(0, 5).map((tg) => (
+                      <span key={tg} className="text-[10px] px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                        #{tg}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Dimensions</p>

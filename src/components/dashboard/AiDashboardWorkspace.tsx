@@ -31,6 +31,12 @@ import {
   rebuildDefaultDashboardAction,
   type WidgetExecutionResult,
 } from "@/src/actions/dashboardAgent";
+import { getDashboardIntentContextAction } from "@/src/actions/dashboardIntent";
+import type {
+  DashboardFocusSelection,
+  SchemaExplorerSummary,
+} from "@/src/lib/intelligence/dashboard-intent";
+import { TableCombinationBuilder } from "@/src/components/connect/TableCombinationBuilder";
 import type {
   DashboardSection,
   DashboardWidgetSpec,
@@ -118,6 +124,15 @@ export function AiDashboardWorkspace({
   const [refreshTick, setRefreshTick] = useState(0);
   const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
   const [batchLoading, setBatchLoading] = useState(false);
+  const [focusOpen, setFocusOpen] = useState(false);
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaContext, setSchemaContext] = useState<SchemaExplorerSummary | null>(null);
+  const [focusConfig, setFocusConfig] = useState<DashboardFocusSelection>({
+    preferredTables: [],
+    preferredColumns: [],
+    customTags: [],
+    tableCombinations: [],
+  });
   const loadSeqRef = useRef(0);
 
   const loadDashboards = useCallback(async () => {
@@ -217,14 +232,64 @@ export function AiDashboardWorkspace({
     [groupedSections, sectionFilter]
   );
 
+  const hasFocusSelection =
+    focusConfig.preferredTables.length > 0 ||
+    focusConfig.preferredColumns.length > 0 ||
+    focusConfig.customTags.length > 0 ||
+    focusConfig.tableCombinations.length > 0;
+
+  // Reset lazy-loaded schema context when switching databases
+  useEffect(() => {
+    setSchemaContext(null);
+    setFocusOpen(false);
+    setFocusConfig({
+      preferredTables: [],
+      preferredColumns: [],
+      customTags: [],
+      tableCombinations: [],
+    });
+  }, [connectionId]);
+
+  const handleToggleFocus = async () => {
+    const nextOpen = !focusOpen;
+    setFocusOpen(nextOpen);
+    if (nextOpen && !schemaContext && !schemaLoading) {
+      setSchemaLoading(true);
+      try {
+        const res = await getDashboardIntentContextAction(connectionId);
+        if (res.success && res.data) {
+          setSchemaContext(res.data.schemaContext);
+          const existing = res.data.existingConfig;
+          if (existing) {
+            setFocusConfig({
+              preferredTables: existing.preferredTables ?? [],
+              preferredColumns: existing.preferredColumns ?? [],
+              customTags: existing.customTags ?? [],
+              tableCombinations: existing.tableCombinations ?? [],
+            });
+          }
+        }
+      } finally {
+        setSchemaLoading(false);
+      }
+    }
+  };
+
   const handleGenerate = async (e?: React.FormEvent, presetPrompt?: string) => {
     e?.preventDefault();
     const targetPrompt = (presetPrompt ?? prompt).trim();
-    if (!targetPrompt || generating) return;
+    if ((!targetPrompt && !hasFocusSelection) || generating) return;
+    const effectivePrompt =
+      targetPrompt ||
+      "Build a tailored dashboard focusing on my selected priority tables, fields, tags, and table combinations.";
     setGenerating(true);
     setError(null);
     try {
-      const res = await generateDashboardFromPromptAction(connectionId, targetPrompt);
+      const res = await generateDashboardFromPromptAction(
+        connectionId,
+        effectivePrompt,
+        hasFocusSelection ? focusConfig : undefined
+      );
       if (!res.success || !res.data) {
         setError(res.error || "Could not generate dashboard.");
       } else {
@@ -233,6 +298,7 @@ export function AiDashboardWorkspace({
         setFilterValues({});
         setSectionFilter("all");
         setPrompt("");
+        setFocusOpen(false);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Dashboard agent error.");
@@ -372,7 +438,7 @@ export function AiDashboardWorkspace({
           <ActionTooltip label="Ask the AI Dashboard Agent to design and save an unrestricted multi-section dashboard from your Data Dictionary">
             <Button
               type="submit"
-              disabled={generating || !prompt.trim()}
+              disabled={generating || (!prompt.trim() && !hasFocusSelection)}
               className="h-11 px-5 rounded-xl gap-2 shrink-0 font-medium shadow-sm"
             >
               {generating ? (
@@ -390,21 +456,104 @@ export function AiDashboardWorkspace({
           </ActionTooltip>
         </form>
 
-        {/* Starter chips */}
-        <div className="flex flex-wrap items-center gap-2 mt-3">
-          {PROMPT_SUGGESTIONS.map((s) => (
-            <ActionTooltip key={s} label="Generate this custom dashboard using schema metadata only">
-              <button
-                type="button"
-                disabled={generating}
-                onClick={() => handleGenerate(undefined, s)}
-                className="text-[11px] px-3 py-1 rounded-full border border-border/60 bg-secondary/40 hover:bg-secondary hover:border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
-              >
-                {s}
-              </button>
-            </ActionTooltip>
-          ))}
+        {/* Starter chips + Combine Tables & Focus trigger */}
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {PROMPT_SUGGESTIONS.map((s) => (
+              <ActionTooltip key={s} label="Generate this custom dashboard using schema metadata only">
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => handleGenerate(undefined, s)}
+                  className="text-[11px] px-3 py-1 rounded-full border border-border/60 bg-secondary/40 hover:bg-secondary hover:border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                >
+                  {s}
+                </button>
+              </ActionTooltip>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleFocus}
+            className={cn(
+              "inline-flex items-center gap-1.5 text-[11px] font-medium px-3 py-1.5 rounded-full border transition-colors shrink-0",
+              focusOpen || hasFocusSelection
+                ? "bg-primary/12 border-primary/35 text-primary"
+                : "border-border/60 bg-secondary/40 text-muted-foreground hover:text-foreground hover:bg-secondary"
+            )}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            Tables &amp; Combinations
+            {hasFocusSelection && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-primary text-primary-foreground text-[9px] tabular-nums">
+                {focusConfig.preferredTables.length +
+                  focusConfig.preferredColumns.length +
+                  focusConfig.customTags.length +
+                  focusConfig.tableCombinations.length}
+              </span>
+            )}
+            {focusOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+          </button>
         </div>
+
+        {/* Expandable Data Focus & Table Combination Builder */}
+        {focusOpen && (
+          <div className="mt-4 pt-4 border-t border-border/50 space-y-3">
+            {schemaLoading ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                Loading schema tables &amp; verified relationships…
+              </div>
+            ) : schemaContext ? (
+              <>
+                <TableCombinationBuilder
+                  compact
+                  schema={schemaContext}
+                  value={focusConfig}
+                  onChange={setFocusConfig}
+                />
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/45">
+                  {hasFocusSelection && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 text-xs text-muted-foreground"
+                      onClick={() =>
+                        setFocusConfig({
+                          preferredTables: [],
+                          preferredColumns: [],
+                          customTags: [],
+                          tableCombinations: [],
+                        })
+                      }
+                    >
+                      Clear Selections
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={generating || (!prompt.trim() && !hasFocusSelection)}
+                    onClick={() => handleGenerate()}
+                    className="h-8 rounded-lg gap-1.5 text-xs"
+                  >
+                    {generating ? (
+                      <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Building…</>
+                    ) : (
+                      <><Sparkles className="w-3.5 h-3.5" /> Build Focused Dashboard</>
+                    )}
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground py-4">
+                Could not load schema tables for this connection yet.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Error banner */}
