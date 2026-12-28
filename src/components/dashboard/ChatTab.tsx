@@ -229,7 +229,7 @@ function CodeBlock({
           {isSql && (
             <ActionTooltip label="Open SQL Studio to inspect, edit, and chart results">
               <Link
-                href={`/dashboard/studio/${encodeURIComponent(connectionId)}`}
+                href={`/dashboard/visual-studio/${encodeURIComponent(connectionId)}`}
                 className="flex items-center gap-1 text-zinc-300 hover:text-white transition-colors"
               >
                 <ExternalLink className="w-3 h-3" /> Studio

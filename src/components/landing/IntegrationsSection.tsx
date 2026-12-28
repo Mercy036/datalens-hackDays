@@ -4,12 +4,14 @@ import { motion } from "framer-motion";
 import { Code2, Plug, Terminal, Wrench } from "lucide-react";
 
 const mcpTools = [
-  "datalens_connect",
-  "datalens_scan_schema",
-  "datalens_get_documentation",
-  "datalens_chat",
-  "datalens_quality_audit",
+  "datalens_get_schema",
+  "datalens_get_table_details",
+  "datalens_get_relationships",
+  "datalens_ask_ai_query",
   "datalens_run_query",
+  "datalens_get_data_quality",
+  "datalens_chat_with_schema",
+  "datalens_import_excel_csv",
 ];
 
 const ides = ["Cursor", "VS Code", "Antigravity"];

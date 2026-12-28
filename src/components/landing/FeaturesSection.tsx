@@ -1,67 +1,81 @@
 "use client";
 
 import {
-  BookOpen,
-  Brain,
-  FileDown,
-  GitBranch,
-  MessageSquare,
-  Network,
-  Plug,
   BarChart3,
+  BookOpen,
+  FlaskConical,
+  Gauge,
+  GitBranch,
+  GitCommitHorizontal,
+  Layers,
+  LayoutDashboard,
+  MessageSquare,
+  Plug,
+  Sigma,
+  Workflow,
 } from "lucide-react";
 import { motion } from "framer-motion";
 
 const features = [
   {
+    icon: Workflow,
+    title: "Visual SQL Studio",
+    desc: "Drag tables onto a grid, connect column-level FK joins, edit clauses, or let AI build the entire query diagram.",
+  },
+  {
+    icon: Layers,
+    title: "Two-Stage AI Onboarding",
+    desc: "Review & enrich AI database understanding (Stage 1) and configure dashboard goals (Stage 2) before anything generates.",
+  },
+  {
+    icon: LayoutDashboard,
+    title: "AI Dashboard Architect",
+    desc: "12-tool agent builds tailored multi-section dashboards with global filters and per-chart Q&A.",
+  },
+  {
     icon: BookOpen,
     title: "Auto Data Dictionary",
-    desc: "Catalog every table, column, key, and index automatically.",
-  },
-  {
-    icon: Brain,
-    title: "AI Descriptions",
-    desc: "Gemini-powered plain-language schema explanations.",
-  },
-  {
-    icon: BarChart3,
-    title: "Quality Health Score",
-    desc: "Database grade, type profiles, and structural audit issues.",
+    desc: "Searchable tables, columns, keys, indexes, and provenance badges distinguishing verified facts from AI inferences.",
   },
   {
     icon: MessageSquare,
-    title: "Schema Chat & Reports",
-    desc: "Ask questions and generate executive business reports.",
+    title: "Hybrid RAG Chat & Inline SQL",
+    desc: "pgvector + BM25 + RRF retrieval with 1-hop FK expansion. Read-only SQL runs inline — raw rows never touch the LLM.",
+  },
+  {
+    icon: Sigma,
+    title: "Glossary & Metric Registry",
+    desc: "Define approved business terms, synonyms, SQL formulas, and circular-dependency checks reused everywhere.",
+  },
+  {
+    icon: Gauge,
+    title: "SQL Performance Center",
+    desc: "Analyze native PostgreSQL & MySQL EXPLAIN plans, spot sequential scans, and review index trade-offs.",
   },
   {
     icon: GitBranch,
-    title: "Column-Level Lineage",
-    desc: "Trace how columns connect across tables — see what breaks if you change a field.",
+    title: "Lineage & Impact Simulator",
+    desc: "Interactive Neo4j-backed dependency graphs showing upstream/downstream blast radius before you change a column.",
   },
   {
-    icon: MessageSquare,
-    title: "Text-to-SQL Studio",
-    desc: "Ask in plain English, get SQL, and run read-only queries with table or chart views.",
+    icon: GitCommitHorizontal,
+    title: "Schema Change Center",
+    desc: "Versioned snapshots detect added, modified, and removed tables, columns, constraints, and breaking changes.",
   },
   {
-    icon: BookOpen,
-    title: "Reference Manual Portal",
-    desc: "Fullscreen docs with entity graphs and live table search.",
+    icon: BarChart3,
+    title: "Deterministic Quality Audits",
+    desc: "Health score, structural grade, missing PKs, unindexed FKs, duplicate indexes, and PII flags — zero hallucinated issues.",
   },
   {
-    icon: FileDown,
-    title: "Dark PDF & Exports",
-    desc: "Print-ready PDF plus JSON and Markdown export formats.",
-  },
-  {
-    icon: Network,
-    title: "Neo4j Graph Support",
-    desc: "Explore node labels, edges, and graph relationships.",
+    icon: FlaskConical,
+    title: "AI Evals & Team Governance",
+    desc: "Real Text-to-SQL and RAG evaluation runs, workspace RBAC roles, doc comments, audit logs, and connection lifecycle controls.",
   },
   {
     icon: Plug,
     title: "Cursor & VS Code MCP",
-    desc: "Schema intelligence directly in your IDE via MCP tools.",
+    desc: "16 read-only MCP tools bringing schema inspection, SQL, quality audits, and Excel/CSV import into your IDE.",
   },
 ];
 
@@ -75,13 +89,13 @@ const FeaturesSection = () => (
         className="text-center mb-16"
       >
         <p className="text-primary text-xs font-semibold tracking-[0.2em] uppercase mb-4">
-          Capabilities
+          Platform Capabilities
         </p>
         <h2 className="text-3xl md:text-4xl font-bold tracking-tight mb-4">
-          Everything you need.
+          One shared intelligence layer.
         </h2>
-        <p className="text-muted-foreground max-w-md mx-auto">
-          From documentation to governance, quality audits to IDE integration — one platform.
+        <p className="text-muted-foreground max-w-lg mx-auto">
+          From Visual SQL to semantic glossaries, EXPLAIN analysis to IDE integrations — every module reads the same verified metadata.
         </p>
       </motion.div>
 
@@ -92,13 +106,13 @@ const FeaturesSection = () => (
             initial={{ opacity: 0 }}
             whileInView={{ opacity: 1 }}
             viewport={{ once: true }}
-            transition={{ delay: i * 0.04 }}
-            className="bg-card p-8 hover:bg-secondary/30 transition-colors group"
+            transition={{ delay: i * 0.03 }}
+            className="bg-card p-7 hover:bg-secondary/30 transition-colors group"
           >
             <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center mb-4 group-hover:bg-primary/20 transition-colors">
               <f.icon className="w-4 h-4 text-primary" />
             </div>
-            <h3 className="font-semibold mb-2">{f.title}</h3>
+            <h3 className="font-semibold mb-1.5">{f.title}</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">{f.desc}</p>
           </motion.div>
         ))}

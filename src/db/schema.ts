@@ -403,3 +403,32 @@ export const bridgeSessions = pgTable("bridge_sessions", {
 }, (t) => [
   index("idx_bridge_sessions_user").on(t.userId),
 ]);
+
+// Interactive Database Understanding & Enrichment Stage (AI draft kept separate from user edits!)
+export const databaseUnderstandings = pgTable("database_understandings", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull().unique().references(() => connections.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  status: text("status").notNull().default("draft"), // draft | approved
+  aiDraft: jsonb("ai_draft").notNull(),
+  userDraft: jsonb("user_draft").notNull(),
+  revisions: jsonb("revisions").$type<Array<{ at: string; section: string; note: string }>>().notNull().default([]),
+  approvedAt: timestamp("approved_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_db_understandings_conn").on(t.connectionId),
+]);
+
+// Stage 2: Dashboard Intent & Analytics Configuration (stored separately from schema & Stage 1)
+export const dashboardIntents = pgTable("dashboard_intents", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull().unique().references(() => connections.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  version: integer("version").notNull().default(1),
+  config: jsonb("config").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_dashboard_intents_conn").on(t.connectionId),
+]);

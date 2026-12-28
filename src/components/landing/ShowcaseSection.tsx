@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Network,
   Sparkles,
+  Workflow,
 } from "lucide-react";
 
 const showcases = [
@@ -112,8 +113,8 @@ const showcases = [
     id: "ai",
     tag: "AI Powered",
     icon: MessageSquare,
-    title: "Schema chat & business reports",
-    desc: "Ask natural-language questions about your schema. Gemini generates executive overviews, governance insights, and key findings — metadata only, zero raw data exposure.",
+    title: "Hybrid RAG chat & inline SQL",
+    desc: "Ask plain-English questions using pgvector + BM25 + RRF retrieval. Read-only SQL executes directly in the chat — zero raw rows ever reach the LLM.",
     accent: "from-emerald-500/20 to-teal-500/10",
     border: "border-emerald-500/20",
     iconColor: "text-emerald-400",
@@ -183,37 +184,45 @@ const showcases = [
     ),
   },
   {
-    id: "export",
-    tag: "Export",
-    icon: FileDown,
-    title: "Premium dark PDF & multi-format export",
-    desc: "Browser-native print engine with opaque dark backgrounds, page-break safeguards, and exports to JSON, Markdown, and full report formats.",
-    accent: "from-zinc-500/20 to-zinc-400/10",
-    border: "border-zinc-500/20",
-    iconColor: "text-zinc-300",
+    id: "visual-sql",
+    tag: "Visual SQL",
+    icon: Workflow,
+    title: "Drag-and-drop query builder",
+    desc: "Drag tables onto a blueprint grid, connect column-level FK joins, edit clauses, or ask AI to build the diagram and run read-only SQL live.",
+    accent: "from-emerald-500/15 to-cyan-500/10",
+    border: "border-emerald-500/25",
+    iconColor: "text-emerald-400",
     preview: (
       <div className="space-y-3">
-        <div className="rounded-lg border border-white/10 bg-[#0d0d0d] p-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-zinc-600" />
-            <div className="w-2 h-2 rounded-full bg-zinc-600" />
-            <div className="w-2 h-2 rounded-full bg-zinc-600" />
-            <span className="text-[8px] text-zinc-600 ml-2">Data Dictionary Report</span>
+        <div className="flex items-center justify-between gap-2 pt-2">
+          <div className="w-[42%] rounded-lg border border-white/10 bg-zinc-950/80 overflow-hidden">
+            <div className="px-2 py-1 border-b border-white/10 bg-zinc-800/70 text-[9px] font-semibold text-white">employee</div>
+            <div className="p-2 space-y-1 text-[8px] font-mono text-zinc-400">
+              <div className="text-emerald-300">● id (PK)</div>
+              <div>first_name</div>
+              <div>last_name</div>
+            </div>
           </div>
-          <div className="h-1 w-16 bg-primary/60 rounded" />
-          <div className="space-y-1">
-            <div className="h-1.5 w-full bg-zinc-800 rounded" />
-            <div className="h-1.5 w-4/5 bg-zinc-800 rounded" />
-            <div className="h-1.5 w-3/5 bg-zinc-800 rounded" />
+          <div className="flex flex-col items-center gap-0.5 shrink-0">
+            <div className="w-3 h-3 rotate-45 border border-emerald-400 bg-zinc-900" />
+            <span className="text-[7px] text-emerald-400 font-mono mt-1">INNER FK</span>
+          </div>
+          <div className="w-[42%] rounded-lg border border-white/10 bg-zinc-950/80 overflow-hidden">
+            <div className="px-2 py-1 border-b border-white/10 bg-zinc-800/70 text-[9px] font-semibold text-white">salary</div>
+            <div className="p-2 space-y-1 text-[8px] font-mono text-zinc-400">
+              <div className="text-emerald-300">● employee_id</div>
+              <div className="text-zinc-200">amount</div>
+              <div>from_date</div>
+            </div>
           </div>
         </div>
-        <div className="flex gap-2 flex-wrap">
-          {["PDF", "Dict MD", "Dict JSON", "Full Report"].map((fmt) => (
+        <div className="flex gap-1.5 flex-wrap">
+          {["Selection", "Joins", "Where", "Group By", "AI Build"].map((tab) => (
             <span
-              key={fmt}
-              className="text-[9px] px-2.5 py-1 rounded-md border border-white/10 bg-zinc-800/50 text-zinc-400 font-mono"
+              key={tab}
+              className="text-[8px] px-2 py-0.5 rounded-md border border-white/10 bg-zinc-800/60 text-zinc-300 font-mono"
             >
-              {fmt}
+              {tab}
             </span>
           ))}
         </div>

@@ -158,10 +158,10 @@ export default function DashboardOverview() {
       glow: "group-hover:shadow-purple-500/10",
     },
     {
-      title: "Query Runner",
-      desc: "Run SQL and inspect results",
+      title: "Visual SQL Studio",
+      desc: "Drag tables, link joins & run SQL",
       icon: CodeXml,
-      href: "/dashboard/query",
+      href: lastConnId ? `/dashboard/visual-studio/${encodeURIComponent(lastConnId)}` : "/dashboard/visual-studio",
       accent: "group-hover:text-emerald-400",
       glow: "group-hover:shadow-emerald-500/10",
     },

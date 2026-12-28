@@ -47,17 +47,17 @@ export default function HeroSection() {
             transition={{ duration: 0.5, ease: "easeOut" }}
             className="font-serif text-5xl sm:text-7xl md:text-8xl lg:text-9xl leading-[0.9] tracking-tighter"
           >
-            <span className="block text-foreground">SCATTERED SCHEMAS.</span>
-            <span className="block text-primary">ONE DICTIONARY.</span>
+            <span className="block text-foreground">YOUR DATABASE.</span>
+            <span className="block text-primary">UNDERSTOOD.</span>
           </motion.h1>
 
           <motion.p
             initial={{ y: -20 }}
             animate={{ y: 0 }}
             transition={{ duration: 0.5, ease: "easeOut", delay: 0.1 }}
-            className="font-sans text-lg sm:text-xl md:text-2xl text-foreground max-w-2xl leading-relaxed"
+            className="font-sans text-lg sm:text-xl md:text-2xl text-foreground/90 max-w-2xl leading-relaxed"
           >
-            DataLens turns scattered databases, unstructured schemas and complex relationships into a professional data dictionary in under 60 seconds.
+            Connect any cloud or local SQL database. Review AI-generated understanding, build tailored dashboards, query visually, and chat via Hybrid RAG — with zero raw rows ever sent to AI.
           </motion.p>
 
           <motion.div
@@ -106,7 +106,7 @@ export default function HeroSection() {
               <div className="h-1.5 bg-muted-foreground/50 w-2/3"></div>
             </div>
             <div className="border-t border-border pt-2 text-right text-[7px] text-primary">
-              UNSTRUCTURED RAW DATA
+              ZERO-ROW METADATA ONLY
             </div>
           </motion.div>
 
@@ -121,17 +121,17 @@ export default function HeroSection() {
             <div className="flex justify-between items-center border-b border-primary pb-2 text-foreground">
               <span className="flex items-center gap-1.5 font-bold">
                 <Table className="w-3.5 h-3.5 text-foreground" />
-                USERS_TABLE.CSV
+                VISUAL_SQL.STUDIO
               </span>
-              <span>10K ROWS</span>
+              <span>LIVE FK</span>
             </div>
             <div className="border border-dashed border-primary h-20 flex items-center justify-center">
               <span className="text-[7px] tracking-widest uppercase text-foreground font-sans font-bold">
-                MAPPING SCHEMA
+                AI DIAGRAM BUILDER
               </span>
             </div>
             <div className="text-[7px] text-foreground">
-              EXTRACTED FOREIGN KEYS
+              AES-256-GCM · READ-ONLY
             </div>
           </motion.div>
         </div>

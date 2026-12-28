@@ -17,11 +17,10 @@ const CTASection = () => (
         <div className="absolute inset-0 bg-primary/5 blur-3xl pointer-events-none" />
         <div className="relative z-10">
           <h2 className="text-3xl md:text-4xl font-bold tracking-tight mb-4">
-            Your database, documented in seconds.
+            Understand, visualize, and query — privately.
           </h2>
-          <p className="text-muted-foreground max-w-md mx-auto mb-8">
-            Connect any database and get a living data dictionary, quality audits,
-            AI chat, and export-ready reports — all in under 30 seconds.
+          <p className="text-muted-foreground max-w-lg mx-auto mb-8">
+            Connect any cloud or local SQL database to review AI understanding, configure tailored dashboards, build queries visually, and chat via Hybrid RAG with zero raw-row exposure.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
             <Link href="/connect">
@@ -30,9 +29,9 @@ const CTASection = () => (
                 <ArrowRight className="ml-2 w-5 h-5" />
               </Button>
             </Link>
-            <Link href="/dashboard">
+            <Link href="/dashboard/visual-studio">
               <Button size="lg" variant="outline" className="h-12 px-8 rounded-full font-bold">
-                Open Dashboard
+                Try Visual SQL Studio
               </Button>
             </Link>
           </div>

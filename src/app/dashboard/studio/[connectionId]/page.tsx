@@ -1,7 +1,10 @@
-import StudioClient from "../StudioClient";
+import { redirect } from "next/navigation";
 
-export default async function StudioDynamicPage({ params }: { params: Promise<{ connectionId: string }> }) {
+export default async function StudioDynamicPage({
+  params,
+}: {
+  params: Promise<{ connectionId: string }>;
+}) {
   const { connectionId } = await params;
-  const decodedConnectionId = decodeURIComponent(connectionId);
-  return <StudioClient connectionId={decodedConnectionId} />;
+  redirect(`/dashboard/visual-studio/${encodeURIComponent(decodeURIComponent(connectionId))}`);
 }
