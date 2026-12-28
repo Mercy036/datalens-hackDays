@@ -247,10 +247,21 @@ export function buildKnowledgeDocuments(
     });
   }
 
-  // 7. Approved business glossary terms
+  // 7. Approved business glossary terms (disambiguate distinct terms sharing a slug,
+  //    collapse exact duplicate terms via deduplicateKnowledgeDocuments below)
+  const slugToTerm = new Map<string, string>();
   for (const g of glossaryTerms) {
+    const normalizedTerm = g.term.trim().toLowerCase();
+    const baseSlug = normalizedTerm.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "term";
+    let slug = baseSlug;
+    let suffix = 2;
+    while (slugToTerm.has(slug) && slugToTerm.get(slug) !== normalizedTerm) {
+      slug = `${baseSlug}_${suffix++}`;
+    }
+    slugToTerm.set(slug, normalizedTerm);
+
     docs.push({
-      id: `glossary:${g.term.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+      id: `glossary:${slug}`,
       connectionId: connId,
       level: "glossary",
       provenance: g.provenance ?? "user_confirmed",
@@ -261,12 +272,58 @@ export function buildKnowledgeDocuments(
     });
   }
 
+  const uniqueDocs = deduplicateKnowledgeDocuments(docs);
+
   // Safety check: ensure no document metadata accidentally carries row payloads
-  for (const d of docs) {
+  for (const d of uniqueDocs) {
     assertNoRowLevelData(d.metadata);
   }
 
-  return docs;
+  return uniqueDocs;
+}
+
+const PROVENANCE_RANK: Record<Provenance, number> = {
+  user_confirmed: 4,
+  verified_db: 3,
+  ai_inferred: 2,
+  unknown: 1,
+};
+
+/**
+ * Guarantees unique `doc.id` values per batch so Postgres `unique_knowledge_conn_doc`
+ * never fails when duplicate glossary terms, relationships, or findings are present.
+ * Keeps the highest-provenance (and richest) entry on collision.
+ */
+export function deduplicateKnowledgeDocuments(docs: KnowledgeDocument[]): KnowledgeDocument[] {
+  const byId = new Map<string, KnowledgeDocument>();
+  for (const doc of docs) {
+    const existing = byId.get(doc.id);
+    if (!existing) {
+      byId.set(doc.id, doc);
+      continue;
+    }
+    const existingRank = PROVENANCE_RANK[existing.provenance] ?? 0;
+    const nextRank = PROVENANCE_RANK[doc.provenance] ?? 0;
+    if (
+      nextRank > existingRank ||
+      (nextRank === existingRank && doc.content.length >= existing.content.length)
+    ) {
+      byId.set(doc.id, doc);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * Splits an array into bounded chunks so batched inserts stay well within HTTP payload limits.
+ */
+export function chunkArray<T>(items: T[], size: number): T[][] {
+  const safeSize = Math.max(1, Math.floor(size));
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    chunks.push(items.slice(i, i + safeSize));
+  }
+  return chunks;
 }
 
 // ---------------------------------------------------------------------------

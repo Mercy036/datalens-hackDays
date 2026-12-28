@@ -18,9 +18,9 @@ flowchart LR
         A4["Spreadsheets\n(Excel / CSV Import)"]
     end
 
-    subgraph Onboarding["2. Human-in-the-Loop Onboarding"]
-        B1["Stage 1: AI Understanding\n& Enrichment Review"]
-        B2["Stage 2: Dashboard Intent\n& Analytics Config"]
+    subgraph Onboarding["2. Guided 4-Step Onboarding"]
+        B1["Step 2: AI Understanding\n& Confidence Review"]
+        B2["Step 3: Dashboard Intent\n& Dept-Wise RBAC"]
     end
 
     subgraph Core["3. Shared Intelligence Layer"]
@@ -47,19 +47,19 @@ flowchart LR
 
 ---
 
-## Two-Stage Onboarding Flow
+## Guided 4-Step Onboarding Flow
 
-DataLens never blindly guesses what your business means or dumps a generic dashboard immediately after connecting.
+DataLens never blindly guesses what your business means or dumps a generic dashboard immediately after connecting. Both review stages share a unified **4-step progress rail** (`1. Connect → 2. Review & Enrich → 3. Dashboard Intent → 4. Generate`), matching **`A–G` pill tabs + sticky Live Review Summary**, and live scan/build progress polling via `/api/connect/progress`.
 
 ```mermaid
 flowchart TD
-    Connect["Connect DB\n(Credentials / URI / Local Bridge / .sql)"] --> Scan["Metadata-Only Scan\n(Schemas, Tables, Columns, PK/FK, Indexes)"]
-    Scan --> Stage1["Stage 1: AI Understanding Panel\n(/connect/review/[id])"]
-    Stage1 --> Edit["User Reviews, Edits Descriptions,\nAnswers Ambiguities & Adds Business Context"]
-    Edit --> Approve["User Approves Understanding\n(Builds Dictionary, Glossary, Metrics, Graph, RAG)"]
-    Approve --> Stage2["Stage 2: Dashboard Intent Config\n(/connect/dashboard-intent/[id])"]
-    Stage2 --> Intent["Objectives · Tables & Joins · Audience\nChart Types · Metrics · Dimensions · Time"]
-    Intent --> Build["Tailored AI Dashboard Generation\n(Stage 1 + Stage 2 Combined)"]
+    Connect["1. Connect DB\n(Source-Scoped: Cloud / Local / Bridge / .sql / CSV & Excel)"] --> Scan["Metadata-Only Scan\n(Live Progress Bar · Zero Rows Read)"]
+    Scan --> Stage1["2. Review & Enrich\n(/connect/review/[id] · A–G Tabs)"]
+    Stage1 --> Edit["Edit Descriptions, Read Low-Confidence Reasons,\nAnswer Ambiguities & Add Business Context"]
+    Edit --> Approve["Approve Understanding\n(Upserts Dictionary, Glossary, Metrics, Graph, pgvector RAG)"]
+    Approve --> Stage2["3. Dashboard Intent\n(/connect/dashboard-intent/[id] · A–G Tabs)"]
+    Stage2 --> Intent["Objectives · Tables & Joins · Audience & Dept RBAC\nVisualizations & Previews · Metrics · Dimensions · Time"]
+    Intent --> Build["4. Generate Tailored Dashboard\n(Stage 1 + Stage 2 Combined)"]
     Build --> Workspace["Ready Workspace (/dashboard)"]
 ```
 
@@ -116,10 +116,12 @@ flowchart LR
 
 ## Core Capabilities
 
-### 1. Hybrid Local, Cloud & Schema-Only Connections (`/connect`)
+### 1. Hybrid Local, Cloud, Schema-Only & Spreadsheet Connections (`/connect`)
+- **Source-scoped inputs**: `/connect` shows only the fields relevant to the selected source type.
 - **Cloud SQL** (`Neon`, `Supabase`, `RDS`, `Snowflake`) with auto SSL detection.
 - **Local SQL** (`localhost`, `127.0.0.1`, Docker, LAN) via **Host & Credentials** or **One-Command Outbound HTTPS Local Bridge** (zero port forwarding; passwords stay local).
-- **Zero-Tunnel `.sql` Upload** (`ddl-parser.ts`) & **Excel / CSV Importer**.
+- **Zero-Tunnel `.sql` Upload** (`ddl-parser.ts`) & **Hosted Multi-Table Excel / CSV Importer** (`excel-csv.ts`): multi-sheet `.xlsx`/`.csv` import with automatic PK & cross-file FK inference (`one_to_many` detection) and strict `ds_*` schema SQL isolation.
+- **Live Scan Progress** (`/api/connect/progress`): step-by-step percentage & status updates while scanning metadata and generating workspace artifacts.
 - **Duplicate detection popup** (`uriFingerprint` HMAC-SHA256): **Continue**, **Refresh**, or **Rescan**.
 - **Optional BYO Neo4j** per connection (or auto-isolated graph namespace).
 
@@ -132,9 +134,9 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 - **Bottom Tabbed Dock**: **`Selection` | `Joins` (with live FK re-verification & `+ Add Join` dropdowns) | `Where` (nested AND/OR groups) | `Group By` | `Having` | `Order By` | `SQL` (syntax-highlighted + honest SQL-Only Mode fallback) | `Results` (paginated + CSV export) | `Chart` (Bar / Line / Area via Recharts)**.
 - **Undo/Redo** + **Save / Reopen Queries**. Legacy `/dashboard/studio` routes cleanly redirect here.
 
-### 3. Two-Stage Guided Onboarding
-- **Stage 1 — AI Understanding & Enrichment** (`/connect/review/[connectionId]`): editable overview, domains, table/column meanings, relationships, metrics, business rules, ambiguities, and extra business context.
-- **Stage 2 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 7-section consultation (`A–G`: Objectives + AI Goal Interpreter, **Tables & Joins** combination builder, Audience & depth, Visualization types & count, Metrics & calculations, Dimensions & time range, Final layout/filters) with sticky **Live Blueprint Summary**.
+### 3. Guided 4-Step Onboarding (Unified Step 2 & Step 3 UI)
+- **Step 2 — AI Understanding & Enrichment** (`/connect/review/[connectionId]`): unified **`A–G` pill tabs + `2/3` editor / `1/3` sticky Live Review Summary** layout matching Step 3, editable overview/domains/table & column meanings/relationships/metrics/business rules/ambiguities/extra context, **deterministic low-confidence explanations** (`explainTableConfidence()`, `explainColumnConfidence()`) explaining *why* a table or column needs review, revision history, and explicit approval with idempotent glossary/metric upserts.
+- **Step 3 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 7-section consultation (`A–G`: Objectives + AI Goal Interpreter, **Tables & Joins** combination builder, Audience & **Department-Wise RBAC**, Visualization types with live **layout previews**, Metrics & calculations, Dimensions & time range, Final layout/filters) synced into the dashboard generator.
 
 ### 4. AI Dashboard Architect (`/dashboard`)
 - **12-tool agent** (`get_data_dictionary`, `validate_widget_sql`, `add_dashboard_filter`, plus 9 chart tools: `kpi`, `bar`, `line`, `area`, `pie`, `scatter`, `radar`, `composed`, `table`).
@@ -153,9 +155,9 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 - **SQL Performance Center** (`/dashboard/performance/[connectionId]`): native PostgreSQL & MySQL `EXPLAIN` JSON plan analyzer + index trade-offs.
 - **Lineage Explorer** (`/dashboard/lineage/[connectionId]`), **Schema Change Center** (`/dashboard/changes/[connectionId]`), **Playground**, **Impact Simulator**, and **Quality Audit**.
 - **AI Evaluations** (`/dashboard/evaluations/[connectionId]`): deterministic Text-to-SQL & RAG evaluation suites.
-- **Team & Workspace RBAC** (`/dashboard/team/[connectionId]`): multi-user `workspaces` + `workspace_memberships` (`owner`, `admin`, `editor`, `analyst`, `viewer`), server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, documentation comments & credential-scrubbed audit trail.
+- **Team, Workspace RBAC & Custom Stages** (`/dashboard/team/[connectionId]`): multi-user `workspaces` + `workspace_memberships` (`owner`, `admin`, `editor`, `analyst`, `viewer`), server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, **custom stage-based RBAC & join keys** (`connection_roles` + `RbacStageBuilder`, Member/Manager/Admin defaults with sidebar feature access), documentation comments & credential-scrubbed audit trail.
 - **MCP & Integrations** (`/dashboard/integrations/[connectionId]`): live provider health + 16 read-only MCP tools for Cursor, VS Code & Antigravity.
-- **Connection Settings** (`/dashboard/settings/[connectionId]`): rename, edit notes, Stage 1/2 quick links, redacted endpoint details, and **Danger Zone** deletion requiring typed **`delete my connection`** confirmation (cascades FK + cleans non-FK tables; never touches the source SQL DB).
+- **Connection Settings** (`/dashboard/settings/[connectionId]`): rename, edit notes, Stage 1/2 quick links, redacted endpoint details, local demo fallback & stale connection recovery, and **Danger Zone** deletion requiring typed **`delete my connection`** confirmation (cascades FK + cleans non-FK tables; never touches the source SQL DB).
 
 ---
 
@@ -187,6 +189,7 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 | `/dashboard/integrations/[connectionId]` | MCP & Integrations Center |
 | `/dashboard/settings/[connectionId]` | Connection Settings & typed delete confirmation |
 | `/api/chat-agent` | Streaming AI Chat Agent endpoint |
+| `/api/connect/progress` | Live metadata scan & workspace generation progress polling |
 | `/api/bridge/{session,script,sync}` | Outbound HTTPS Local Bridge endpoints |
 | `/api/auth/[...all]` | Better Auth handler |
 
@@ -273,13 +276,24 @@ npm run build
 ```
 
 Latest verified results:
-- **96/96** unit tests passing across **31 suites** (`21` test files)
-- `npx tsc --noEmit` → **`TSC_OK`**
-- `npm run build` → **`18/18`** static pages generated cleanly
+- **111/111** unit tests passing across **36 suites** (`22` test files)
+- `npx tsc --noEmit` → **`TSC_EXIT=0`**
+- `npm run build` → **`19/19`** static pages generated cleanly
 
 ---
 
 ## Changelog / Release Updates
+
+Full version history is also maintained in [CHANGELOG.md](CHANGELOG.md).
+
+### `v2.2.0` — Unified Onboarding UX, Hosted Multi-Table Spreadsheets, Stage RBAC & RAG Hardening
+- **Unified Step 2 & Step 3 Onboarding UI**: added the missing Step 3 to the walkthrough rail (`1. Connect → 2. Review & Enrich → 3. Dashboard Intent → 4. Generate`), matched Step 2 (`AiUnderstandingPanel.tsx`) to Step 3's `A–G` horizontal pill tabs + `2/3` editor / `1/3` sticky Live Review Summary layout, and added **live dashboard layout previews** in Step 3.
+- **Explained Low-Confidence Interpretations**: added deterministic `explainTableConfidence()` and `explainColumnConfidence()` badges/messages on tables and columns in Step 2 so users immediately see *why* confidence is low.
+- **Added Department-Wise Access & Custom Stage-Based RBAC**: synced **Department-Wise RBAC** rules with selected audiences in Step 3 (`DashboardIntentPanel.tsx`), added custom `connection_roles` stages & join keys (`drizzle/0003_rbac_stages_and_join_keys.sql`, `RbacStageBuilder`), and overhauled `/dashboard/team/[connectionId]`.
+- **Upgraded Connectors & Live Progress**: scoped `/connect` inputs strictly to the selected source type, added **live scan & generation progress bars** (`/api/connect/progress` + `connect-progress.ts`), and added the **hosted multi-table Excel / CSV connector** with automatic PK/FK inference and strict `ds_*` SQL schema isolation.
+- **Hardened `pgvector` RAG Indexing & Error Safety**: fixed `knowledge_embeddings` duplicate-key failures (`unique_knowledge_conn_doc`) by upserting `glossary_terms` / `metrics` in Stage 1 approval, adding `deduplicateKnowledgeDocuments()` (highest-provenance wins + slug collision disambiguation), validating 1024-dim vectors, chunking inserts into `10`-row idempotent `onConflictDoUpdate` batches, and adding `formatSafeDatabaseError()` so giant Drizzle `params:` embedding arrays and credentials never leak to UI error messages.
+- **Fixed Settings, Lineage & Visual Studio UX**: handled local demo fallback and stale connection auto-recovery in `/dashboard/settings`, fixed Lineage Explorer connection loading, and refined the Visual SQL Studio AI bar.
+- **Added Regression Tests**: added `retrieval-hardening.test.ts` (+7 tests), `excel-csv.test.ts`, and `dashboard-intent.test.ts` RBAC checks (`96 → 111` passing tests, `31 → 36` suites, `19/19` static pages).
 
 ### `v2.1.0` — Workspace RBAC, Security Hardening & Table Combination Builder
 - **Added Data Focus & Table Combination Builder**: star priority tables, pick preferred columns/features, add custom focus tags, quick-add verified FKs, and compose custom `INNER`/`LEFT`/`RIGHT` joins mapped to preferred chart/table types in both Stage 2 onboarding (`/connect/dashboard-intent/[connectionId]`) and `/dashboard` AI Dashboard Architect.
