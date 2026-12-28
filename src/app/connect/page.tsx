@@ -443,7 +443,7 @@ export default function ConnectPage() {
   const handleSelectDB = (provider: SqlFormProvider) => {
     setSelectedDB(provider);
     setPort(getDefaultPort(provider));
-    if (inputMode === "spreadsheet") {
+    if (inputMode === "spreadsheet" || (provider === "snowflake" && inputMode === "bridge")) {
       setInputMode("credentials");
     }
     setError(null);
@@ -1072,10 +1072,14 @@ export default function ConnectPage() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label className="flex items-center gap-2 text-sm font-medium">
-              <Database className="w-4 h-4 text-muted-foreground" />
-              Connection Name
+              {inputMode === "spreadsheet" ? (
+                <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+              ) : (
+                <Database className="w-4 h-4 text-muted-foreground" />
+              )}
+              {inputMode === "spreadsheet" ? "Workspace / Dataset Name" : "Connection Name"}
             </label>
-            {detectedEnv && (
+            {inputMode !== "spreadsheet" && detectedEnv && (
               <Badge
                 className={
                   detectedEnv === "local"
@@ -1096,93 +1100,99 @@ export default function ConnectPage() {
             )}
           </div>
           <Input
-            placeholder={`e.g. My Local ${activeMeta.name} DB`}
+            placeholder={
+              inputMode === "spreadsheet"
+                ? "e.g. Sales & Operations Spreadsheets"
+                : `e.g. My Local ${activeMeta.name} DB`
+            }
             value={connName}
             onChange={(e) => setConnName(e.target.value)}
             className="h-10"
           />
         </div>
 
-        {/* Input Mode Switch */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 p-1 rounded-xl bg-muted/60 border border-border gap-1">
-          <ActionTooltip label="Enter host, port, database, username, and password separately">
-            <button
-              type="button"
-              onClick={() => handleSwitchMode("credentials")}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "credentials"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+        {/* Input Mode Switch (SQL sources only — scoped to PostgreSQL, MySQL, Snowflake) */}
+        {inputMode !== "spreadsheet" && (
+          <div
+            className={`grid p-1 rounded-xl bg-muted/60 border border-border gap-1 ${
+              selectedDB === "snowflake" ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-4"
+            }`}
+          >
+            <ActionTooltip label="Enter host, port, database, username, and password separately">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("credentials")}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "credentials"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Credentials
+              </button>
+            </ActionTooltip>
+            <ActionTooltip
+              label={
+                selectedDB === "snowflake"
+                  ? "Paste a full snowflake:// URI"
+                  : selectedDB === "mysql"
+                    ? "Paste a full mysql:// URI"
+                    : "Paste a full postgresql:// URI"
+              }
             >
-              <KeyRound className="w-3.5 h-3.5" /> Credentials
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Paste a full postgresql://, mysql://, or snowflake:// URI">
-            <button
-              type="button"
-              onClick={() => handleSwitchMode("uri")}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "uri"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" /> Paste URI
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Connect your live local 127.0.0.1 DB directly from your laptop — no .sql upload, no ngrok, and password stays local!">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("bridge");
-                setError(null);
-                if (selectedDB === "postgresql" && bridgeLocalUri.startsWith("mysql://")) {
-                  setBridgeLocalUri("postgresql://postgres:password@127.0.0.1:5432/mydb");
-                }
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "bridge"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Terminal className="w-3.5 h-3.5" /> Local Bridge
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Upload a .sql schema dump (zero network required)">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("schema");
-                setError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "schema"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Automatically convert Excel (.xlsx) sheets to CSV, infer SQL schema, and import into your database">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("spreadsheet");
-                setError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "spreadsheet"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel / CSV
-            </button>
-          </ActionTooltip>
-        </div>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("uri")}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "uri"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" /> Paste URI
+              </button>
+            </ActionTooltip>
+            {selectedDB !== "snowflake" && (
+              <ActionTooltip label="Connect your live local 127.0.0.1 DB directly from your laptop — no .sql upload, no ngrok, and password stays local!">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputMode("bridge");
+                    setError(null);
+                    if (selectedDB === "postgresql" && bridgeLocalUri.startsWith("mysql://")) {
+                      setBridgeLocalUri("postgresql://postgres:password@127.0.0.1:5432/mydb");
+                    } else if (selectedDB === "mysql" && bridgeLocalUri.startsWith("postgresql://")) {
+                      setBridgeLocalUri("mysql://root:root@127.0.0.1:3306/mydb");
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                    inputMode === "bridge"
+                      ? "bg-background shadow-sm text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Terminal className="w-3.5 h-3.5" /> Local Bridge
+                </button>
+              </ActionTooltip>
+            )}
+            <ActionTooltip label={`Upload a ${activeMeta.name} .sql schema dump (zero network required)`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setInputMode("schema");
+                  setError(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "schema"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
+              </button>
+            </ActionTooltip>
+          </div>
+        )}
 
         {/* Helpful automatic callout when user enters localhost/127.0.0.1 on a cloud deployment */}
         {isDeployedHost && detectedEnv === "local" && inputMode !== "schema" && inputMode !== "bridge" && (
@@ -2015,7 +2025,8 @@ export default function ConnectPage() {
           Encrypted at rest with AES-256-GCM. Passwords and row-level data are never exposed to the browser or AI providers.
         </p>
 
-        {/* Optional Custom Neo4j Graph DB */}
+        {/* Optional Custom Neo4j Graph DB (SQL sources only) */}
+        {inputMode !== "spreadsheet" && (
         <div className="border rounded-xl overflow-hidden bg-card/50">
           <button
             type="button"
@@ -2105,6 +2116,7 @@ export default function ConnectPage() {
             </div>
           )}
         </div>
+        )}
 
         {/* Automatic AI Enrichment Toggle */}
         <label className="flex items-start gap-3 p-3.5 rounded-xl border bg-muted/20 cursor-pointer">
@@ -2202,11 +2214,16 @@ export default function ConnectPage() {
             {isConnecting ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                Scanning Metadata &amp; Analyzing Structure...
+                {inputMode === "spreadsheet"
+                  ? "Importing Tables & Building Intelligence..."
+                  : "Scanning Metadata & Analyzing Structure..."}
               </>
             ) : (
               <>
-                Scan &amp; Review Understanding <ArrowRight className="ml-2 w-5 h-5" />
+                {inputMode === "spreadsheet"
+                  ? "Import & Build Intelligence"
+                  : "Scan & Review Understanding"}{" "}
+                <ArrowRight className="ml-2 w-5 h-5" />
               </>
             )}
           </Button>
