@@ -49,14 +49,23 @@ export type ResolvedConnection = {
 };
 
 export async function getCurrentSessionUserId(): Promise<string | null> {
+  let reqHeaders: Headers;
   try {
-    const session = await auth.api.getSession({
-      headers: await headers(),
-    });
-    return session?.user?.id ?? null;
+    reqHeaders = await headers();
   } catch {
     return null;
   }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const session = await auth.api.getSession({ headers: reqHeaders });
+      return session?.user?.id ?? null;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  }
+  return null;
 }
 
 export function getDemoFallbackUri(): string {
