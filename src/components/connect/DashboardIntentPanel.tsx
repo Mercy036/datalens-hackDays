@@ -34,6 +34,10 @@ import type {
   SchemaExplorerSummary,
 } from "@/src/lib/intelligence/dashboard-intent";
 import { TableCombinationBuilder } from "./TableCombinationBuilder";
+import {
+  OnboardingProgressCard,
+  type OnboardingProgressState,
+} from "./OnboardingProgressCard";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
 import { cn } from "@/src/lib/utils";
@@ -115,6 +119,33 @@ function toggleItem(list: string[], item: string): string[] {
 }
 
 type LayoutVariant = "executive" | "balanced" | "analytical";
+type DetailVariant = "executive" | "balanced" | "detailed";
+
+const DETAIL_OPTIONS: Array<{
+  id: DetailVariant;
+  title: string;
+  desc: string;
+  badge: string;
+}> = [
+  {
+    id: "executive",
+    title: "Executive overview",
+    desc: "High-level KPIs & headline trends",
+    badge: "Concise",
+  },
+  {
+    id: "balanced",
+    title: "Balanced analytics",
+    desc: "KPIs + core breakdowns & trends",
+    badge: "Standard",
+  },
+  {
+    id: "detailed",
+    title: "Detailed workspace",
+    desc: "Deep comparisons & granular tables",
+    badge: "Granular",
+  },
+];
 
 const LAYOUT_OPTIONS: Array<{
   id: LayoutVariant;
@@ -142,7 +173,8 @@ const LAYOUT_OPTIONS: Array<{
   },
 ];
 
-function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
+function LayoutPreviewScreen({ layout }: { layout: LayoutVariant | DetailVariant }) {
+  const normalized: LayoutVariant = layout === "detailed" ? "analytical" : layout;
   return (
     <div className="w-full rounded-xl border border-border/80 dark:border-white/[0.12] bg-background/95 dark:bg-zinc-950/95 p-3 shadow-2xl space-y-2.5 text-[10px]">
       {/* Mini window header */}
@@ -152,16 +184,16 @@ function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
           <span className="w-2 h-2 rounded-full bg-amber-400/70" />
           <span className="w-2 h-2 rounded-full bg-emerald-400/80" />
           <span className="ml-1 font-semibold capitalize text-foreground">
-            {layout} Dashboard Example
+            {layout === "detailed" ? "Detailed Workspace" : `${normalized} Dashboard`} Example
           </span>
         </div>
         <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary font-mono text-[9px]">
-          {layout === "executive" ? "Summary" : layout === "balanced" ? "Standard" : "Deep Dive"}
+          {normalized === "executive" ? "Summary" : normalized === "balanced" ? "Standard" : "Deep Dive"}
         </span>
       </div>
 
       {/* Mini Filter bar (Balanced & Analytical) */}
-      {layout !== "executive" && (
+      {normalized !== "executive" && (
         <div className="flex items-center gap-1.5">
           <div className="h-3.5 w-16 rounded bg-secondary/80 border border-border/50" />
           <div className="h-3.5 w-20 rounded bg-secondary/80 border border-border/50" />
@@ -170,8 +202,8 @@ function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
       )}
 
       {/* KPI Strip */}
-      <div className={cn("grid gap-1.5", layout === "executive" ? "grid-cols-3" : "grid-cols-4")}>
-        {Array.from({ length: layout === "executive" ? 3 : 4 }).map((_, i) => (
+      <div className={cn("grid gap-1.5", normalized === "executive" ? "grid-cols-3" : "grid-cols-4")}>
+        {Array.from({ length: normalized === "executive" ? 3 : 4 }).map((_, i) => (
           <div
             key={i}
             className="rounded-lg border border-border/60 bg-card/80 p-1.5 space-y-1"
@@ -184,7 +216,7 @@ function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
       </div>
 
       {/* Layout-specific Chart Grid */}
-      {layout === "executive" && (
+      {normalized === "executive" && (
         <div className="grid grid-cols-3 gap-1.5">
           <div className="col-span-2 rounded-lg border border-border/60 bg-card/70 p-2 flex flex-col justify-between h-24">
             <div className="h-1.5 w-16 rounded bg-muted-foreground/30" />
@@ -217,7 +249,7 @@ function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
         </div>
       )}
 
-      {layout === "balanced" && (
+      {normalized === "balanced" && (
         <div className="grid grid-cols-2 gap-1.5">
           {/* Bar Chart */}
           <div className="rounded-lg border border-border/60 bg-card/70 p-2 h-20 flex flex-col justify-between">
@@ -244,7 +276,7 @@ function LayoutPreviewScreen({ layout }: { layout: LayoutVariant }) {
         </div>
       )}
 
-      {layout === "analytical" && (
+      {normalized === "analytical" && (
         <div className="space-y-1.5">
           <div className="grid grid-cols-3 gap-1.5">
             <div className="rounded-lg border border-border/60 bg-card/70 p-1.5 h-14 flex items-end gap-1">
@@ -312,14 +344,10 @@ export function DashboardIntentPanel({
   const [config, setConfig] = useState<DashboardIntentConfig>(initialConfig);
   const [activeStep, setActiveStep] = useState<StepId>("objectives");
   const [hoveredLayout, setHoveredLayout] = useState<LayoutVariant | null>(null);
+  const [hoveredDetail, setHoveredDetail] = useState<DetailVariant | null>(null);
   const [interpreting, setInterpreting] = useState(false);
   const [generating, setGenerating] = useState(false);
-  const [buildProgress, setBuildProgress] = useState<{
-    percent: number;
-    label: string;
-    detail: string;
-    elapsedSec: number;
-  } | null>(null);
+  const [buildProgress, setBuildProgress] = useState<OnboardingProgressState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const stepIdx = STEP_SECTIONS.findIndex((s) => s.id === activeStep);
@@ -360,12 +388,21 @@ export function DashboardIntentPanel({
       { p: 76, label: "Validating chart queries", detail: "Running safe read-only SQL against your data source…" },
       { p: 92, label: "Finalizing dashboard", detail: "Compiling summaries, filters, and layout…" },
     ];
-    setBuildProgress({ percent: stages[0].p, label: stages[0].label, detail: stages[0].detail, elapsedSec: 0 });
+    setBuildProgress({
+      step: 1,
+      totalSteps: 4,
+      percent: stages[0].p,
+      label: stages[0].label,
+      detail: stages[0].detail,
+      elapsedSec: 0,
+    });
     const timer = setInterval(() => {
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
       const stageIdx = elapsedSec < 3 ? 0 : elapsedSec < 7 ? 1 : elapsedSec < 12 ? 2 : 3;
       const st = stages[stageIdx];
       setBuildProgress({
+        step: stageIdx + 1,
+        totalSteps: 4,
         percent: Math.min(95, st.p + Math.min(8, elapsedSec)),
         label: st.label,
         detail: st.detail,
@@ -384,8 +421,10 @@ export function DashboardIntentPanel({
         return;
       }
       setBuildProgress({
+        step: 4,
+        totalSteps: 4,
         percent: 100,
-        label: "Dashboard ready",
+        label: "Dashboard Ready",
         detail: "Redirecting to your generated dashboard…",
         elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
       });
@@ -677,32 +716,74 @@ export function DashboardIntentPanel({
                       placeholder="Other audience (optional)…"
                       className="h-9 text-xs bg-background/60"
                     />
-                    <div className="space-y-2 pt-1">
-                      <p className="text-xs font-medium text-muted-foreground">Preferred analytical detail</p>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {(
-                          [
-                            ["executive", "Executive overview", "High-level KPIs & headline trends"],
-                            ["balanced", "Balanced analytics", "KPIs + core breakdowns & trends"],
-                            ["detailed", "Detailed workspace", "Deep comparisons & granular tables"],
-                          ] as const
-                        ).map(([id, title, desc]) => (
-                          <button
-                            key={id}
-                            type="button"
-                            onClick={() => setConfig((p) => ({ ...p, detailLevel: id }))}
-                            className={cn(
-                              "p-3 rounded-xl border text-left transition-colors space-y-0.5",
-                              config.detailLevel === id
-                                ? "bg-primary/12 border-primary/35"
-                                : "bg-background/40 dark:bg-zinc-800/30 border-border/60 dark:border-white/[0.07] hover:bg-zinc-800/50"
-                            )}
-                          >
-                            <p className="text-xs font-semibold">{title}</p>
-                            <p className="text-[11px] text-muted-foreground">{desc}</p>
-                          </button>
-                        ))}
+                    <div className="space-y-2.5 pt-1">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Preferred analytical detail{" "}
+                        <span className="text-[11px] opacity-80">(hover any option to preview screen)</span>
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 relative">
+                        {DETAIL_OPTIONS.map((opt) => {
+                          const isSelected = config.detailLevel === opt.id;
+                          const isHovered = hoveredDetail === opt.id;
+                          return (
+                            <div
+                              key={opt.id}
+                              className="relative"
+                              onMouseEnter={() => setHoveredDetail(opt.id)}
+                              onMouseLeave={() => setHoveredDetail((cur) => (cur === opt.id ? null : cur))}
+                              onFocus={() => setHoveredDetail(opt.id)}
+                              onBlur={() => setHoveredDetail((cur) => (cur === opt.id ? null : cur))}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setConfig((p) => ({ ...p, detailLevel: opt.id }))}
+                                className={cn(
+                                  "w-full p-3.5 rounded-xl border text-left transition-all space-y-1.5",
+                                  isSelected
+                                    ? "bg-primary/12 border-primary/45 text-foreground shadow-xs"
+                                    : "bg-background/40 dark:bg-zinc-800/30 border-border/60 dark:border-white/[0.07] hover:border-primary/35"
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <p className="text-xs font-semibold">{opt.title}</p>
+                                  <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground font-mono">
+                                    {opt.badge}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-muted-foreground leading-snug">{opt.desc}</p>
+                              </button>
+
+                              {/* Animated Floating Small-Screen Preview Popup on Hover */}
+                              <AnimatePresence>
+                                {isHovered && (
+                                  <motion.div
+                                    initial={{ opacity: 0, y: 10, scale: 0.94 }}
+                                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                                    className="pointer-events-none hidden sm:block absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+10px)] w-72 z-50"
+                                  >
+                                    <LayoutPreviewScreen layout={opt.id} />
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          );
+                        })}
                       </div>
+
+                      {/* Responsive Inline Preview for Mobile or Active Selection */}
+                      <motion.div
+                        key={hoveredDetail ?? config.detailLevel}
+                        initial={{ opacity: 0.65, scale: 0.985 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        transition={{ duration: 0.18 }}
+                        className="pt-1"
+                      >
+                        <LayoutPreviewScreen
+                          layout={hoveredDetail ?? (config.detailLevel as DetailVariant) ?? "balanced"}
+                        />
+                      </motion.div>
                     </div>
                   </div>
                 )}
@@ -1149,24 +1230,10 @@ export function DashboardIntentPanel({
         </div>
 
         {generating && buildProgress && (
-          <div className="rounded-2xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-foreground flex items-center gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
-                {buildProgress.label}
-              </span>
-              <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
-                {buildProgress.percent}% · {buildProgress.elapsedSec}s
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
-                style={{ width: `${buildProgress.percent}%` }}
-              />
-            </div>
-            <p className="text-[11px] text-muted-foreground">{buildProgress.detail}</p>
-          </div>
+          <OnboardingProgressCard
+            progress={buildProgress}
+            stages={["Save Intent", "Synthesize SQL", "Validate Charts", "Build Dashboard"]}
+          />
         )}
 
         {error && (
