@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildDeterministicUnderstanding,
   countUnderstandingReviewStats,
+  explainColumnConfidence,
+  explainTableConfidence,
 } from "../understanding-core";
 import { DatabaseUnderstandingSchema } from "../understanding-types";
 import { DatabaseSnapshotSchema, SCHEMA_CONTRACT_VERSION } from "../types";
@@ -82,5 +84,69 @@ describe("Database Understanding & Enrichment Core", () => {
     assert.equal(stats.verifiedTables, 1);
     assert.equal(stats.totalSections, 7);
     assert.ok(stats.openAmbiguities >= 1);
+  });
+
+  it("explains concretely why tables and columns have lower confidence", () => {
+    const tableReasons = explainTableConfidence(
+      {
+        key: "public.misc",
+        name: "misc",
+        domain: "General",
+        category: "general",
+        purpose: "Stores general records related to general.",
+        confidence: 0.55,
+        verified: false,
+        evidence: [],
+        columns: [
+          {
+            name: "flg",
+            dataType: "text",
+            nullable: true,
+            isPrimaryKey: false,
+            isForeignKey: false,
+            businessMeaning: "",
+            semanticType: "general",
+            sensitivity: "none",
+            customNotes: "",
+            confidence: 0.4,
+            verified: false,
+          },
+        ],
+      },
+      []
+    );
+    assert.ok(tableReasons.some((r) => r.includes("PRIMARY KEY")));
+    assert.ok(tableReasons.some((r) => r.toLowerCase().includes("isolated")));
+    assert.ok(tableReasons.some((r) => r.toLowerCase().includes("generic")));
+
+    const colReasons = explainColumnConfidence({
+      name: "flg",
+      dataType: "text",
+      nullable: true,
+      isPrimaryKey: false,
+      isForeignKey: false,
+      businessMeaning: "",
+      semanticType: "general",
+      confidence: 0.4,
+      verified: false,
+    });
+    assert.ok(colReasons.some((r) => r.toLowerCase().includes("no comment")));
+    assert.ok(colReasons.some((r) => r.toLowerCase().includes("abbreviated")));
+
+    // Verified tables/columns return zero low-confidence warnings
+    assert.deepEqual(
+      explainColumnConfidence({
+        name: "flg",
+        dataType: "text",
+        nullable: true,
+        isPrimaryKey: false,
+        isForeignKey: false,
+        businessMeaning: "Active flag",
+        semanticType: "general",
+        confidence: 1,
+        verified: true,
+      }),
+      []
+    );
   });
 });
