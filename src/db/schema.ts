@@ -74,9 +74,37 @@ export const verification = pgTable("verification", {
   updatedAt: timestamp("updated_at"),
 });
 
+// Workspaces & Workspace Memberships (Phase 2 — legacy per-connection workspace_members is untouched)
+export const workspaces = pgTable("workspaces", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  isPersonal: boolean("is_personal").notNull().default(false),
+  createdBy: text("created_by").notNull().references(() => user.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_workspaces_created_by").on(t.createdBy),
+]);
+
+export const workspaceMemberships = pgTable("workspace_memberships", {
+  id: text("id").primaryKey(),
+  workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  role: text("role").notNull().default("viewer"), // owner | admin | editor | analyst | viewer
+  invitedBy: text("invited_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  unique("unique_workspace_membership").on(t.workspaceId, t.userId),
+  index("idx_workspace_memberships_workspace").on(t.workspaceId),
+  index("idx_workspace_memberships_user").on(t.userId),
+]);
+
 export const connections = pgTable("connections", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => user.id),
+  workspaceId: text("workspace_id").references(() => workspaces.id, { onDelete: "set null" }),
   name: text("name").notNull(),
   provider: text("provider").notNull(),
   environment: text("environment").notNull().default("cloud"),
@@ -92,7 +120,9 @@ export const connections = pgTable("connections", {
   latestScanVersion: integer("latest_scan_version").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [
+  index("idx_connections_workspace").on(t.workspaceId),
+]);
 
 // RAG Knowledge Table
 export const schemaKnowledge = pgTable("schema_knowledge", {

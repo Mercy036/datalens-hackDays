@@ -17,11 +17,15 @@ import {
   encryptCredential,
   fingerprintCredential,
 } from "@/src/lib/security/credentials";
-import { classifyConnectionEnvironment } from "@/src/lib/security/network";
+import {
+  assertAllowedDirectConnectionHost,
+  classifyConnectionEnvironment,
+} from "@/src/lib/security/network";
 import {
   getCurrentSessionUserId,
   resolveAuthorizedConnection,
 } from "@/src/lib/security/connections";
+import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 import { detectDialect, scanDatabase } from "@/src/lib/intelligence/scanner";
 import { parseSqlDdlToSnapshot } from "@/src/lib/intelligence/ddl-parser";
 import { persistCanonicalSnapshot } from "@/src/lib/intelligence/persistence";
@@ -96,9 +100,11 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
         (input.name.trim() || "schema").toLowerCase().replace(/\s+/g, "_")
       )}`;
 
+      const { workspaceId } = await ensurePersonalWorkspace(userId);
       await db.insert(connections).values({
         id: connectionId,
         userId,
+        workspaceId,
         name: input.name.trim() || "Uploaded Schema",
         provider,
         environment: "schema_only",
@@ -117,12 +123,23 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
           error: "Unsupported database URI. Use postgresql://, mysql://, or snowflake://.",
         };
       }
+      const hostCheck = assertAllowedDirectConnectionHost(trimmedUri, "Database");
+      if (!hostCheck.allowed) {
+        return { success: false, error: hostCheck.error };
+      }
       dialect = detected;
       environment = classifyConnectionEnvironment(trimmedUri);
       const provider = input.provider || (dialect === "postgres" ? "postgresql" : dialect);
 
       let customNeo4j = null;
       if (input.customNeo4j?.uri?.trim()) {
+        const neoHostCheck = assertAllowedDirectConnectionHost(
+          input.customNeo4j.uri.trim(),
+          "Neo4j"
+        );
+        if (!neoHostCheck.allowed) {
+          return { success: false, error: neoHostCheck.error };
+        }
         const testRes = await testCustomNeo4jConnection({
           uri: input.customNeo4j.uri.trim(),
           user: input.customNeo4j.user?.trim() || "neo4j",
@@ -156,6 +173,7 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
       const existingConns = await db
         .select({
           id: connections.id,
+          workspaceId: connections.workspaceId,
           tableUri: connections.tableUri,
           uriFingerprint: connections.uriFingerprint,
         })
@@ -171,6 +189,8 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
         }
       });
 
+      const { workspaceId } = await ensurePersonalWorkspace(userId);
+
       if (match) {
         connectionId = match.id;
         await db
@@ -179,6 +199,7 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
             name: input.name.trim() || `${provider.toUpperCase()} (${environment})`,
             environment,
             uriFingerprint: fingerprint,
+            ...(match.workspaceId ? {} : { workspaceId }),
             ...(customNeo4j && {
               neo4jUri: encryptCredential(customNeo4j.uri),
               neo4jUser: encryptCredential(customNeo4j.user),
@@ -192,6 +213,7 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
         await db.insert(connections).values({
           id: connectionId,
           userId,
+          workspaceId,
           name: input.name.trim() || `${provider.toUpperCase()} (${environment})`,
           provider,
           environment,

@@ -15,10 +15,13 @@ const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
 
 export async function checkEmbeddingStatus(connectionId: string) {
   try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) return { embedded: false, total: 0, embeddedCount: 0 };
+
     const records = await db
       .select({ embeddingId: schemaKnowledge.embeddingId })
       .from(schemaKnowledge)
-      .where(eq(schemaKnowledge.connectionId, connectionId));
+      .where(eq(schemaKnowledge.connectionId, resolved.id));
 
     if (records.length === 0) return { embedded: false, total: 0, embeddedCount: 0 };
 

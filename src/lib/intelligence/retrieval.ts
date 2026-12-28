@@ -8,6 +8,8 @@ import {
   schemaKnowledge,
 } from "@/src/db/schema";
 import { loadStoredSnapshot } from "./persistence";
+import { assertNoRowLevelData } from "./ai";
+import { redactSecretsFromText } from "./privacy-guard";
 import {
   buildKnowledgeDocuments,
   computeBm25Scores,
@@ -45,12 +47,14 @@ function toPgVectorLiteral(vec: number[]): string {
 
 async function embedBatch(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
+  const scrubbedTexts = texts.map((t) => redactSecretsFromText(t));
+  assertNoRowLevelData({ embeddingsInputCount: scrubbedTexts.length });
   const mxbai = getMixedbreadClient();
   const batchSize = 32;
   const vectors: number[][] = [];
 
-  for (let i = 0; i < texts.length; i += batchSize) {
-    const slice = texts.slice(i, i + batchSize);
+  for (let i = 0; i < scrubbedTexts.length; i += batchSize) {
+    const slice = scrubbedTexts.slice(i, i + batchSize);
     const res = await mxbai.embeddings.create({
       model: EMBEDDING_MODEL,
       input: slice,

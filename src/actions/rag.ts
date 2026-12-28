@@ -9,7 +9,8 @@ import {
   getCurrentSessionUserId,
   resolveAuthorizedConnection,
 } from "@/src/lib/security/connections";
-import { getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
+import { assertNoRowLevelData, getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
 import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
 import { analyzeSchemaQuality } from "@/src/lib/intelligence/quality-core";
@@ -85,7 +86,11 @@ export async function indexRemoteDatabase(connectionId: string, _connectionStrin
 
 export async function getRelevantTables(userQuery: string, connectionId: string) {
   try {
-    const retrieval = await retrieveDatabaseContext(userQuery, connectionId, {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const retrieval = await retrieveDatabaseContext(userQuery, resolved.id, {
       topK: 10,
       expandHops: 1,
     });
@@ -233,7 +238,11 @@ export async function getOrGenerateBusinessReport(connectionId: string, _userId:
   if (!connectionId) return { success: false, error: "Connection ID required." };
 
   try {
-    const snapshot = await loadStoredSnapshot(connectionId);
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const snapshot = await loadStoredSnapshot(resolved.id);
     if (!snapshot || snapshot.tables.length === 0) {
       // Serve cached legacy report if canonical snapshot isn't populated yet
       const [cached] = await db
@@ -311,15 +320,20 @@ Do NOT invent quality issues. Return strict JSON only:
   "overallAssessment": "1-sentence assessment"
 }`,
       });
-      const prompt = `SCHEMA METADATA:\n${schemaSummary}\n\nDETERMINISTIC QUALITY SUMMARY:\n${JSON.stringify({
-        healthScore: qualityReport.healthScore,
-        grade: qualityReport.grade,
-        criticalCount: qualityReport.criticalCount,
-        warningCount: qualityReport.warningCount,
-        infoCount: qualityReport.infoCount,
-        piiColumnCount: qualityReport.piiColumnCount,
-        topFindings: qualityReport.findings.slice(0, 8).map((f) => `[${f.severity}] ${f.title}`),
-      })}`;
+      const promptPayload = {
+        schemaSummary,
+        qualitySummary: {
+          healthScore: qualityReport.healthScore,
+          grade: qualityReport.grade,
+          criticalCount: qualityReport.criticalCount,
+          warningCount: qualityReport.warningCount,
+          infoCount: qualityReport.infoCount,
+          piiColumnCount: qualityReport.piiColumnCount,
+          topFindings: qualityReport.findings.slice(0, 8).map((f) => `[${f.severity}] ${f.title}`),
+        },
+      };
+      assertNoRowLevelData(promptPayload);
+      const prompt = `SCHEMA METADATA:\n${redactSecretsFromText(promptPayload.schemaSummary)}\n\nDETERMINISTIC QUALITY SUMMARY:\n${JSON.stringify(promptPayload.qualitySummary)}`;
       const res = await model.generateContent(prompt);
       const clean = res.response.text().replace(/```(?:json)?/gi, "").trim();
       const parsed = JSON.parse(clean);
@@ -373,14 +387,22 @@ Do NOT invent quality issues. Return strict JSON only:
 
     return { success: true, data: report };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error("Failed to get or generate business report:", error);
+    const message = redactSecretsFromText(error instanceof Error ? error.message : String(error));
+    console.error("Failed to get or generate business report:", message);
     return { success: false, error: message };
   }
 }
 
-export async function analyzeQueryResultsAction(userQuestion: string, sql: string, dataSample: any[]) {
+export async function analyzeQueryResultsAction(
+  userQuestion: string,
+  sql: string,
+  dataSample: any[]
+) {
   try {
+    const sessionUserId = await getCurrentSessionUserId();
+    if (!sessionUserId) {
+      return { success: false, error: "Unauthorized." };
+    }
     // Privacy guardrail: NEVER send raw row values to AI.
     // Summarize only structural shape (row count + column names + inferred value types).
     const rowCount = Array.isArray(dataSample) ? dataSample.length : 0;
@@ -397,6 +419,9 @@ export async function analyzeQueryResultsAction(userQuestion: string, sql: strin
               ? "boolean"
               : "string",
     }));
+
+    const aiPayload = { userQuestion, sql: redactSecretsFromText(sql), rowCount, columnProfile };
+    assertNoRowLevelData(aiPayload);
 
     const model = genAI.getGenerativeModel({
       model: getPrimaryGeminiModel(),

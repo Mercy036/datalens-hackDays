@@ -2,6 +2,9 @@
 
 import { getSessionForConnection } from "../lib/neo4j";
 import { runCustomQuery } from "./db";
+import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import { quoteIdentifier } from "@/src/lib/security/sql-safety";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 
 export interface QualityMetric {
     type: string;
@@ -20,7 +23,12 @@ export interface HealthScore {
  * Performs deterministic data quality checks for a specific table.
  */
 export async function getDataQualityMetrics(tableName: string, connectionId: string, userId: string) {
-    const { session } = await getSessionForConnection(connectionId);
+    const resolved = await resolveAuthorizedConnection(connectionId, userId || null);
+    if (!resolved) {
+        return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const safeTable = quoteIdentifier(tableName, resolved.dialect);
+    const { session } = await getSessionForConnection(resolved.id);
     try {
         const queries: { type: string, query: string }[] = [];
         const schemaCypher = `
@@ -63,11 +71,14 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
         // 2. Generate SQL for Orphans
         for (const col of schema) {
             if (col.isForeignKey && col.referencesTable) {
+                const safeRefTable = quoteIdentifier(col.referencesTable, resolved.dialect);
+                const safeCol = quoteIdentifier(col.name, resolved.dialect);
+                const safeRefCol = quoteIdentifier(col.referencesColumn, resolved.dialect);
                 const orphanSql = `
           SELECT COUNT(*)::int as count
-          FROM "${tableName}" c
-          LEFT JOIN "${col.referencesTable}" p ON c."${col.name}" = p."${col.referencesColumn}"
-          WHERE p."${col.referencesColumn}" IS NULL AND c."${col.name}" IS NOT NULL;
+          FROM ${safeTable} c
+          LEFT JOIN ${safeRefTable} p ON c.${safeCol} = p.${safeRefCol}
+          WHERE p.${safeRefCol} IS NULL AND c.${safeCol} IS NOT NULL;
         `;
                 queries.push({ type: `Orphan Check (${col.name})`, query: orphanSql });
                 const res = await runCustomQuery(connectionId, userId, orphanSql);
@@ -85,9 +96,10 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
         // 3. Duplicate PK Check
         const pk = schema.find((c: any) => c.isPrimaryKey);
         if (pk) {
+            const safePk = quoteIdentifier(pk.name, resolved.dialect);
             const dupSql = `
         SELECT COUNT(*)::int as count FROM (
-          SELECT "${pk.name}" FROM "${tableName}" GROUP BY "${pk.name}" HAVING COUNT(*) > 1
+          SELECT ${safePk} FROM ${safeTable} GROUP BY ${safePk} HAVING COUNT(*) > 1
         ) sub;
       `;
             queries.push({ type: `PK Duplicate Check (${pk.name})`, query: dupSql });
@@ -104,11 +116,12 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
         // 4. Null Ratio / Violation Check
         for (const col of schema) {
             if (!col.isNullable) {
+                const safeCol = quoteIdentifier(col.name, resolved.dialect);
                 const nullSql = `
           SELECT 
-            COUNT(*) FILTER (WHERE "${col.name}" IS NULL)::int as null_count,
+            COUNT(*) FILTER (WHERE ${safeCol} IS NULL)::int as null_count,
             COUNT(*)::int as total_count
-          FROM "${tableName}";
+          FROM ${safeTable};
         `;
                 queries.push({ type: `Null Violation Check (${col.name})`, query: nullSql });
                 const res = await runCustomQuery(connectionId, userId, nullSql);
@@ -129,7 +142,8 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
         // 5. Freshness Check
         const timeCol = schema.find((c: any) => c.name.toLowerCase() === 'updated_at' || c.name.toLowerCase() === 'created_at');
         if (timeCol) {
-            const freshSql = `SELECT MAX("${timeCol.name}") as last_updated FROM "${tableName}";`;
+            const safeTimeCol = quoteIdentifier(timeCol.name, resolved.dialect);
+            const freshSql = `SELECT MAX(${safeTimeCol}) as last_updated FROM ${safeTable};`;
             queries.push({ type: `Freshness Check (${timeCol.name})`, query: freshSql });
             const res = await runCustomQuery(connectionId, userId, freshSql);
             if (res.success && res.data.length > 0 && res.data[0].last_updated) {
@@ -156,8 +170,8 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
 
         return { success: true, data: { ...results, executedQueries: queries } };
     } catch (err: any) {
-        console.error("Data Quality Check Failed", err);
-        return { success: false, error: err.message };
+        console.error("Data Quality Check Failed", redactSecretsFromText(String(err?.message || err)));
+        return { success: false, error: redactSecretsFromText(err?.message || "Quality check failed.") };
     } finally {
         await session.close();
     }
@@ -167,7 +181,11 @@ export async function getDataQualityMetrics(tableName: string, connectionId: str
  * Structural Analysis using Graph Traversal
  */
 export async function getStructuralAnalysis(connectionId: string) {
-    const { session } = await getSessionForConnection(connectionId);
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved) {
+        return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const { session } = await getSessionForConnection(resolved.id);
     try {
         const queries: { type: string, query: string }[] = [];
 
@@ -211,7 +229,7 @@ export async function getStructuralAnalysis(connectionId: string) {
             }
         };
     } catch (err: any) {
-        return { success: false, error: err.message };
+        return { success: false, error: redactSecretsFromText(err?.message || "Structural analysis failed.") };
     } finally {
         await session.close();
     }

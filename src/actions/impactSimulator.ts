@@ -1,9 +1,10 @@
 "use server";
 
-import { getDatabaseRelations, getConnectionStringById, analyzeImpactAction } from "./db";
+import { analyzeImpactAction } from "./db";
+import { getDatabaseRelations } from "@/src/lib/db/raw-introspection";
 import { getColumnLineage } from "./graphQueries";
-
-const FALLBACK_URI = process.env.NEXT_PUBLIC_FALLBACK_URI || "";
+import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 
 export type ChangeType = "drop_table" | "drop_column" | "rename_column";
 
@@ -22,14 +23,14 @@ export type ImpactSimulationResult = {
 };
 
 async function resolveUri(connectionId: string, userId?: string) {
-  if (connectionId === "demo-neon-db" || !userId) return FALLBACK_URI;
-  return (await getConnectionStringById(connectionId, userId)) || FALLBACK_URI;
+  const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+  return resolved?.uri ?? null;
 }
 
 export async function getConnectionTablesAction(connectionId: string, userId?: string) {
   try {
     const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "No connection found." };
+    if (!uri) return { success: false, error: "Unauthorized or connection not found." };
 
     const res = await getDatabaseRelations(uri);
     if (!res.success || !res.data) return { success: false, error: res.error };
@@ -49,7 +50,7 @@ export async function getConnectionTablesAction(connectionId: string, userId?: s
       data: Object.entries(tables).map(([name, columns]) => ({ name, columns })),
     };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to load tables.") };
   }
 }
 
@@ -63,7 +64,7 @@ export async function simulateSchemaChangeAction(
 ): Promise<{ success: boolean; data?: ImpactSimulationResult; error?: string }> {
   try {
     const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "No connection found." };
+    if (!uri) return { success: false, error: "Unauthorized or connection not found." };
 
     const relRes = await getDatabaseRelations(uri);
     if (!relRes.success || !relRes.data) {
