@@ -252,3 +252,87 @@ export function countUnderstandingReviewStats(u: DatabaseUnderstanding) {
     progressPct: Math.round((approvedCount / totalSections) * 100),
   };
 }
+
+/**
+ * Produces deterministic, human-readable reasons explaining WHY a table has
+ * lower confidence during Stage 1 onboarding (zero hallucinations).
+ */
+export function explainTableConfidence(
+  table: Pick<
+    DatabaseUnderstanding["tables"][number],
+    "name" | "key" | "domain" | "category" | "purpose" | "confidence" | "verified" | "evidence" | "columns"
+  >,
+  relationships: Array<Pick<UnderstandingRelationship, "sourceTable" | "targetTable">> = []
+): string[] {
+  if (table.verified) return [];
+
+  const reasons: string[] = [];
+  const hasPk = table.columns.some((c) => c.isPrimaryKey);
+  const hasFkCol = table.columns.some((c) => c.isForeignKey);
+  const linkedByRel = relationships.some(
+    (r) =>
+      r.sourceTable === table.key ||
+      r.targetTable === table.key ||
+      r.sourceTable.endsWith(`.${table.name}`) ||
+      r.targetTable.endsWith(`.${table.name}`)
+  );
+
+  if (!hasPk) {
+    reasons.push("No PRIMARY KEY constraint detected in schema metadata.");
+  }
+  if (!hasFkCol && !linkedByRel) {
+    reasons.push("Isolated table — no verified foreign-key relationships link it to other tables.");
+  }
+  if (table.domain === "General" || table.category === "general") {
+    reasons.push("Generic domain/category — table name alone didn't clearly indicate a business area.");
+  }
+  if (/^stores\s+\w+\s+records\s+related\s+to/i.test(table.purpose.trim()) || !table.purpose.trim()) {
+    reasons.push("No pre-existing database comment found; description was heuristically inferred.");
+  }
+  if (table.name.length <= 4 || /^(tbl|tmp|bak|old|data|misc|log)\b/i.test(table.name)) {
+    reasons.push(`Abbreviated or vague table name ("${table.name}") reduces semantic certainty.`);
+  }
+  const lowCols = table.columns.filter((c) => !c.verified && c.confidence < 0.75).length;
+  if (lowCols > 0) {
+    reasons.push(
+      `${lowCols} of ${table.columns.length} column${table.columns.length === 1 ? "" : "s"} lack clear naming patterns or descriptions.`
+    );
+  }
+  if (reasons.length === 0 && table.confidence < 0.75) {
+    reasons.push("AI-inferred interpretation has not been verified by a human yet.");
+  }
+  return reasons;
+}
+
+/**
+ * Produces deterministic, human-readable reasons explaining WHY a column has
+ * lower confidence during Stage 1 onboarding.
+ */
+export function explainColumnConfidence(
+  col: Pick<
+    DatabaseUnderstanding["tables"][number]["columns"][number],
+    "name" | "dataType" | "nullable" | "isPrimaryKey" | "isForeignKey" | "businessMeaning" | "semanticType" | "confidence" | "verified"
+  >
+): string[] {
+  if (col.verified) return [];
+
+  const reasons: string[] = [];
+  if (!col.businessMeaning.trim()) {
+    reasons.push("No comment or recognizable meaning found for this field.");
+  } else if (/^inferred\s+/i.test(col.businessMeaning.trim())) {
+    reasons.push("Meaning was inferred from column naming pattern only (unverified).");
+  }
+  if (col.semanticType === "general" && !col.isPrimaryKey && !col.isForeignKey) {
+    reasons.push("No standard semantic pattern (e.g. currency, date, email, status) matched.");
+  }
+  if (col.name.length <= 3 && !col.isPrimaryKey) {
+    reasons.push(`Short/abbreviated name ("${col.name}") is ambiguous.`);
+  }
+  if (/^(flag|code|val|value|data|meta|info|misc|attr|ext|type|kind|mode|status|state)$/i.test(col.name)) {
+    reasons.push(`Generic column name ("${col.name}") — valid values/codes require human context.`);
+  }
+  if (reasons.length === 0 && col.confidence < 0.75) {
+    reasons.push("Unverified heuristic guess — confirm business meaning.");
+  }
+  return reasons;
+}

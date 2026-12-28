@@ -6,6 +6,7 @@ import {
   DashboardFocusSelectionSchema,
   DashboardIntentConfigSchema,
   deriveContextualIntentSuggestions,
+  syncDepartmentRbacWithAudience,
 } from "../dashboard-intent";
 import { DatabaseUnderstandingSchema } from "../understanding-types";
 
@@ -162,5 +163,44 @@ describe("Stage 2: Dashboard Intent & Context Engine", () => {
       DashboardIntentConfigSchema.parse({ ...legacy, ...focus })
     );
     assert.ok(merged.includes("DATA FOCUS & TABLE COMBINATIONS"));
+  });
+
+  it("syncs department-wise RBAC rules cleanly with selected audiences and preserves edits", () => {
+    const initial = syncDepartmentRbacWithAudience(
+      ["CEO / Executive management", "Finance team", "General employees"],
+      "Legal",
+      []
+    );
+    assert.equal(initial.length, 4);
+    assert.equal(initial.find((r) => r.department === "CEO / Executive management")?.role, "admin");
+    assert.equal(initial.find((r) => r.department === "Finance team")?.role, "editor");
+    assert.equal(initial.find((r) => r.department === "General employees")?.role, "viewer");
+
+    // Preserve manual edits when another department is added/removed
+    const customized = initial.map((r) =>
+      r.department === "Finance team"
+        ? { ...r, role: "analyst" as const, canExecuteSql: true, allowedEmails: ["cfo@acme.com"] }
+        : r
+    );
+    const updated = syncDepartmentRbacWithAudience(
+      ["Finance team", "Data analysts"],
+      "",
+      customized
+    );
+    assert.equal(updated.length, 2);
+    const fin = updated.find((r) => r.department === "Finance team");
+    assert.equal(fin?.role, "analyst");
+    assert.equal(fin?.canExecuteSql, true);
+    assert.deepEqual(fin?.allowedEmails, ["cfo@acme.com"]);
+
+    const prompt = buildDashboardPromptFromIntent(
+      hrUnderstanding,
+      DashboardIntentConfigSchema.parse({
+        audience: ["Finance team", "Data analysts"],
+        departmentRbac: updated,
+      })
+    );
+    assert.ok(prompt.includes("Department-Wise Access (RBAC)"));
+    assert.ok(prompt.includes("Finance team: role=analyst"));
   });
 });

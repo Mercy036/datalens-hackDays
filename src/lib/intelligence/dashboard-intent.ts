@@ -75,6 +75,85 @@ export type SchemaExplorerSummary = {
   relationships: SchemaExplorerRelationship[];
 };
 
+export const DepartmentAccessRuleSchema = z.object({
+  department: z.string().min(1),
+  role: z.enum(["owner", "admin", "editor", "analyst", "viewer"]).default("viewer"),
+  canViewDashboard: z.boolean().default(true),
+  canExecuteSql: z.boolean().default(false),
+  canEditDocs: z.boolean().default(false),
+  canExport: z.boolean().default(true),
+  allowedEmails: z.array(z.string()).default([]),
+});
+export type DepartmentAccessRule = z.infer<typeof DepartmentAccessRuleSchema>;
+
+export function defaultAccessRuleForDepartment(department: string): DepartmentAccessRule {
+  const d = department.toLowerCase();
+  if (/(owner|founder|ceo|executive)/.test(d)) {
+    return {
+      department,
+      role: "admin",
+      canViewDashboard: true,
+      canExecuteSql: true,
+      canEditDocs: true,
+      canExport: true,
+      allowedEmails: [],
+    };
+  }
+  if (/(analyst|data|engineering|bi)/.test(d)) {
+    return {
+      department,
+      role: "analyst",
+      canViewDashboard: true,
+      canExecuteSql: true,
+      canEditDocs: true,
+      canExport: true,
+      allowedEmails: [],
+    };
+  }
+  if (/(manager|finance|sales|marketing|operations)/.test(d)) {
+    return {
+      department,
+      role: "editor",
+      canViewDashboard: true,
+      canExecuteSql: false,
+      canEditDocs: true,
+      canExport: true,
+      allowedEmails: [],
+    };
+  }
+  return {
+    department,
+    role: "viewer",
+    canViewDashboard: true,
+    canExecuteSql: false,
+    canEditDocs: false,
+    canExport: true,
+    allowedEmails: [],
+  };
+}
+
+/**
+ * Keeps department RBAC rows synchronized with selected audience departments
+ * without losing any role, permission toggle, or email list already edited.
+ */
+export function syncDepartmentRbacWithAudience(
+  audience: string[],
+  customAudience: string,
+  existing: DepartmentAccessRule[]
+): DepartmentAccessRule[] {
+  const wanted = Array.from(
+    new Set(
+      [...audience, customAudience.trim()]
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+  const byDept = new Map(existing.map((r) => [r.department.toLowerCase(), r]));
+  return wanted.map(
+    (dept) => byDept.get(dept.toLowerCase()) ?? defaultAccessRuleForDepartment(dept)
+  );
+}
+
 export const DashboardIntentConfigSchema = z.object({
   // Section A: Business Objectives
   objectives: z.array(z.string()).default([]),
@@ -88,10 +167,11 @@ export const DashboardIntentConfigSchema = z.object({
   customTags: z.array(z.string()).default([]),
   tableCombinations: z.array(TableCombinationSchema).default([]),
 
-  // Section C: Audience & Detail
+  // Section C: Audience, Detail & Department-Wise RBAC
   audience: z.array(z.string()).default(["Business owner / Founder"]),
   customAudience: z.string().default(""),
   detailLevel: z.enum(["executive", "balanced", "detailed"]).default("balanced"),
+  departmentRbac: z.array(DepartmentAccessRuleSchema).default([]),
 
   // Section D: Visualization Preferences
   autoCharts: z.boolean().default(true),
@@ -319,6 +399,23 @@ export function buildDashboardPromptFromIntent(
   parts.push(
     `- Audience: ${[...intent.audience, intent.customAudience].filter(Boolean).join(", ")} (Detail level: ${intent.detailLevel})`
   );
+  if (intent.departmentRbac.length > 0) {
+    parts.push(
+      `- Department-Wise Access (RBAC):\n${intent.departmentRbac
+        .map((r) => {
+          const perms = [
+            r.canViewDashboard ? "view" : null,
+            r.canExecuteSql ? "sql" : null,
+            r.canEditDocs ? "edit_docs" : null,
+            r.canExport ? "export" : null,
+          ]
+            .filter(Boolean)
+            .join(", ");
+          return `  * ${r.department}: role=${r.role} (${perms || "view"})`;
+        })
+        .join("\n")}`
+    );
+  }
   parts.push(`- Target Visualizations: ${targetCount} widgets (prioritize relevance, zero redundancy)`);
   parts.push(
     intent.autoCharts
