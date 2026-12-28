@@ -28,6 +28,12 @@ export async function scanAndPersistConnection(
     if (!resolved) {
       return { success: false as const, error: "Unauthorized or insufficient role to scan connection." };
     }
+    if (resolved.needsReconnect) {
+      return {
+        success: false as const,
+        error: "This connection was encrypted with a different key. Reconnect it in /connect to re-scan.",
+      };
+    }
 
     const scanResult = await scanDatabase(resolved.id, resolved.uri, options);
     if (!scanResult.success) {

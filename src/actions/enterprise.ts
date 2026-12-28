@@ -92,6 +92,12 @@ export async function analyzeSqlPlanAction(
   try {
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved) return { success: false, error: "Unauthorized or connection not found." };
+    if (resolved.needsReconnect) {
+      return {
+        success: false,
+        error: "This connection was encrypted with a different key. Reconnect it in /connect to run EXPLAIN analysis.",
+      };
+    }
 
     const validation = validateReadOnlySql(sqlInput, resolved.dialect);
     if (!validation.valid) {
