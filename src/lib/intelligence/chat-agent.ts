@@ -30,6 +30,7 @@ export async function loadSnapshotForAgent(
 
   const scan = await scanDatabase(resolved.id, resolved.uri, {
     includePolymorphic: false,
+    schemas: resolved.hostedSchema ? [resolved.hostedSchema] : undefined,
   });
   return scan.success ? scan.snapshot : null;
 }

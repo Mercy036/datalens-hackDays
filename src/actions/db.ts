@@ -1,7 +1,13 @@
 "use server";
 
 import { db } from "../db";
-import { auditLogs, connections, workspaceMemberships } from "../db/schema";
+import {
+  auditLogs,
+  connectionRoles,
+  connections,
+  workspaceMembers,
+  workspaceMemberships,
+} from "../db/schema";
 import { revalidatePath } from "next/cache";
 import { eq, and, sql, count, ne, inArray, or } from "drizzle-orm";
 import {
@@ -23,12 +29,18 @@ import { ensurePersonalWorkspace } from "@/src/lib/security/workspaces";
 import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import {
+  ALL_SIDEBAR_FEATURE_KEYS,
+  type SidebarFeatureKey,
+} from "@/src/lib/security/rbac";
+import { ensureRbacSchema } from "@/src/lib/security/rbac-schema";
+import {
   DEFAULT_QUERY_TIMEOUT_MS,
   DEFAULT_ROW_LIMIT,
   enforceRowLimit,
   quoteIdentifier,
   quoteQualifiedTable,
   stripSqlLiteralsAndComments,
+  validateHostedSchemaSql,
   validateReadOnlySql,
 } from "@/src/lib/security/sql-safety";
 import { assertNoRowLevelData } from "@/src/lib/intelligence/ai";
@@ -77,8 +89,6 @@ async function recordAuditLog(entry: {
   }
 }
 
-// --- Safe connectionId-scoped Server Actions (never expose URIs to clients) ---
-
 const RECONNECT_REQUIRED_MSG =
   "This connection's credentials were encrypted with a different key. Reconnect it in /connect or Settings to run live queries.";
 
@@ -106,7 +116,10 @@ export async function getConnectionMetadataAction(connectionId: string) {
       return { success: false as const, error: RECONNECT_REQUIRED_MSG };
     }
   }
-  return getDatabaseMetadata(resolved.uri);
+  return getDatabaseMetadata(
+    resolved.uri,
+    resolved.hostedSchema ? [resolved.hostedSchema] : undefined
+  );
 }
 
 export async function getConnectionRelationsAction(connectionId: string) {
@@ -124,7 +137,48 @@ export async function getConnectionRelationsAction(connectionId: string) {
       return { success: false as const, error: RECONNECT_REQUIRED_MSG };
     }
   }
-  return getDatabaseRelations(resolved.uri);
+  const liveRes = await getDatabaseRelations(
+    resolved.uri,
+    resolved.hostedSchema ? [resolved.hostedSchema] : undefined
+  );
+  if (!liveRes.success) return liveRes;
+
+  if (!resolved.isDemo) {
+    try {
+      const stored = await loadStoredSnapshot(resolved.id);
+      if (stored && stored.relationships.length > 0) {
+        const existingKeys = new Set(
+          liveRes.data.relations.map(
+            (r) => `${r.source_table}.${r.source_column}->${r.target_table}.${r.target_column}`.toLowerCase()
+          )
+        );
+        const mergedRels = [...liveRes.data.relations];
+        for (const sr of stored.relationships) {
+          const k = `${sr.sourceTable}.${sr.sourceColumn}->${sr.targetTable}.${sr.targetColumn}`.toLowerCase();
+          if (!existingKeys.has(k)) {
+            existingKeys.add(k);
+            mergedRels.push({
+              source_schema: sr.sourceSchema,
+              source_table: sr.sourceTable,
+              source_column: sr.sourceColumn,
+              target_schema: sr.targetSchema,
+              target_table: sr.targetTable,
+              target_column: sr.targetColumn,
+              relation_type: sr.relationType,
+              constraint_name: sr.constraintName,
+            });
+          }
+        }
+        return {
+          success: true as const,
+          data: { ...liveRes.data, relations: mergedRels },
+        };
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+  return liveRes;
 }
 
 export async function getConnectionTableDetailsAction(
@@ -138,7 +192,7 @@ export async function getConnectionTableDetailsAction(
   if (resolved.needsReconnect) {
     return { success: false, error: RECONNECT_REQUIRED_MSG };
   }
-  return getSingleTableDetails(resolved.uri, tableName);
+  return getSingleTableDetails(resolved.uri, tableName, resolved.hostedSchema);
 }
 
 export async function getConnectionTableRowsAction(
@@ -154,7 +208,7 @@ export async function getConnectionTableRowsAction(
   if (resolved.needsReconnect) {
     return { success: false, error: RECONNECT_REQUIRED_MSG };
   }
-  return getTableRows(resolved.uri, tableName, page, pageSize);
+  return getTableRows(resolved.uri, tableName, page, pageSize, resolved.hostedSchema);
 }
 
 export async function getConnectionTableQualityAction(
@@ -169,7 +223,10 @@ export async function getConnectionTableQualityAction(
   if (resolved.needsReconnect) {
     return { success: false, error: RECONNECT_REQUIRED_MSG };
   }
-  return getTableQuality(resolved.uri, tableName, columns);
+  const hintedCols = resolved.hostedSchema
+    ? columns.map((c) => ({ ...c, table_schema: c?.table_schema ?? resolved.hostedSchema }))
+    : columns;
+  return getTableQuality(resolved.uri, tableName, hintedCols);
 }
 
 export const getDbInventory = async () => {
@@ -299,13 +356,21 @@ export const saveConnection = async (values: {
 };
 
 async function listAccessibleConnections(authUserId: string): Promise<SafeConnectionDTO[]> {
-  const memberships = await db
-    .select({
-      workspaceId: workspaceMemberships.workspaceId,
-      role: workspaceMemberships.role,
-    })
-    .from(workspaceMemberships)
-    .where(eq(workspaceMemberships.userId, authUserId));
+  await ensureRbacSchema();
+
+  const [memberships, joinedMembers] = await Promise.all([
+    db
+      .select({
+        workspaceId: workspaceMemberships.workspaceId,
+        role: workspaceMemberships.role,
+      })
+      .from(workspaceMemberships)
+      .where(eq(workspaceMemberships.userId, authUserId)),
+    db
+      .select()
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.userId, authUserId)),
+  ]);
 
   const roleByWorkspace = new Map<string, WorkspaceRole>();
   const wsIds: string[] = [];
@@ -314,26 +379,75 @@ async function listAccessibleConnections(authUserId: string): Promise<SafeConnec
     wsIds.push(m.workspaceId);
   }
 
+  const joinedConnIds = Array.from(new Set(joinedMembers.map((m) => m.connectionId)));
+
+  const filters = [eq(connections.userId, authUserId)];
+  if (wsIds.length > 0) filters.push(inArray(connections.workspaceId, wsIds));
+  if (joinedConnIds.length > 0) filters.push(inArray(connections.id, joinedConnIds));
+
   const rows = await db
     .select()
     .from(connections)
-    .where(
-      wsIds.length > 0
-        ? or(eq(connections.userId, authUserId), inArray(connections.workspaceId, wsIds))
-        : eq(connections.userId, authUserId)
-    );
+    .where(or(...filters));
+
+  const roleRows =
+    joinedConnIds.length > 0
+      ? await db
+          .select()
+          .from(connectionRoles)
+          .where(inArray(connectionRoles.connectionId, joinedConnIds))
+      : [];
+
+  const validFeatures = new Set<string>(ALL_SIDEBAR_FEATURE_KEYS);
 
   return rows.map((row) => {
-    const role: WorkspaceRole =
-      row.userId === authUserId
-        ? "owner"
-        : (row.workspaceId ? roleByWorkspace.get(row.workspaceId) : undefined) ?? "viewer";
-    return toSafeConnectionDTO(row, role);
+    const isOwner = row.userId === authUserId;
+    if (isOwner) {
+      return toSafeConnectionDTO(row, {
+        isOwner: true,
+        workspaceRole: "owner",
+        roleName: "Owner",
+        allowedFeatures: [...ALL_SIDEBAR_FEATURE_KEYS],
+      });
+    }
+
+    const stageMember = joinedMembers.find((m) => m.connectionId === row.id);
+    if (stageMember) {
+      const roleName = stageMember.roleName || stageMember.role || "Member";
+      const matchedRole =
+        (stageMember.roleId ? roleRows.find((r) => r.id === stageMember.roleId) : undefined) ??
+        roleRows.find(
+          (r) =>
+            r.connectionId === row.id &&
+            r.name.toLowerCase() === roleName.toLowerCase()
+        );
+      const allowedFeatures = row.rbacEnabled
+        ? (Array.isArray(matchedRole?.allowedFeatures) ? matchedRole.allowedFeatures : []).filter(
+            (f): f is SidebarFeatureKey => validFeatures.has(f)
+          )
+        : [...ALL_SIDEBAR_FEATURE_KEYS];
+
+      return toSafeConnectionDTO(row, {
+        isOwner: false,
+        workspaceRole: "analyst",
+        roleName: matchedRole?.name ?? roleName,
+        allowedFeatures,
+      });
+    }
+
+    const wsRole: WorkspaceRole =
+      (row.workspaceId ? roleByWorkspace.get(row.workspaceId) : undefined) ?? "viewer";
+    return toSafeConnectionDTO(row, {
+      isOwner: false,
+      workspaceRole: wsRole,
+      roleName: wsRole,
+      allowedFeatures: [...ALL_SIDEBAR_FEATURE_KEYS],
+    });
   });
 }
 
 /**
- * Returns safe connection DTOs without exposing raw or encrypted credentials.
+ * Returns safe connection DTOs (owned + workspace + joined RBAC workspaces) without exposing raw credentials.
  */
 export const getUserConnections = async (
   userId: string
@@ -491,6 +605,13 @@ export async function runCustomQuery(
       return { success: false, error: `Security Policy: ${validation.reason}` };
     }
 
+    if (resolved.hostedSchema) {
+      const schemaGuard = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+      if (!schemaGuard.valid) {
+        return { success: false, error: `Security Policy: ${schemaGuard.reason}` };
+      }
+    }
+
     const maxRows = options.maxRows ?? DEFAULT_ROW_LIMIT;
     const timeoutMs = options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
     const limitedSql = enforceRowLimit(validation.normalizedSql, maxRows, resolved.dialect);
@@ -501,6 +622,11 @@ export async function runCustomQuery(
       try {
         const result = await sqlConnection.begin("read only", async (tx) => {
           await tx.unsafe(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+          if (resolved.hostedSchema) {
+            await tx.unsafe(
+              `SET LOCAL search_path TO ${quoteIdentifier(resolved.hostedSchema, "postgres")}`
+            );
+          }
           return await tx.unsafe(limitedSql, params || []);
         });
         await recordAuditLog({
@@ -735,7 +861,11 @@ export async function getSampleRowsAction(
     const postgres = await getPostgres();
     const sqlConnection = postgres(resolved.uri, { max: 1, connect_timeout: 10 });
     try {
-      const target = await resolvePostgresTarget(sqlConnection, tableName, schemaName);
+      const target = await resolvePostgresTarget(
+        sqlConnection,
+        tableName,
+        schemaName ?? resolved.hostedSchema
+      );
       const data = await sqlConnection.unsafe(`SELECT * FROM ${target.quoted} LIMIT 2`);
       return { success: true, data: JSON.parse(JSON.stringify(data)) };
     } catch (error: any) {

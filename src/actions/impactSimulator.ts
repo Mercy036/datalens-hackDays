@@ -1,9 +1,7 @@
 "use server";
 
-import { analyzeImpactAction } from "./db";
-import { getDatabaseRelations } from "@/src/lib/db/raw-introspection";
+import { analyzeImpactAction, getConnectionRelationsAction } from "./db";
 import { getColumnLineage } from "./graphQueries";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 
 export type ChangeType = "drop_table" | "drop_column" | "rename_column";
@@ -22,18 +20,10 @@ export type ImpactSimulationResult = {
   recommendations: string[];
 };
 
-async function resolveUri(connectionId: string, userId?: string) {
-  const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
-  return resolved?.uri ?? null;
-}
-
-export async function getConnectionTablesAction(connectionId: string, userId?: string) {
+export async function getConnectionTablesAction(connectionId: string, _userId?: string) {
   try {
-    const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "Unauthorized or connection not found." };
-
-    const res = await getDatabaseRelations(uri);
-    if (!res.success || !res.data) return { success: false, error: res.error };
+    const res = await getConnectionRelationsAction(connectionId);
+    if (!res.success || !res.data) return { success: false, error: res.error || "Unauthorized or connection not found." };
 
     const schema = res.data.schema as any[];
     const tables: Record<string, string[]> = {};
@@ -56,17 +46,14 @@ export async function getConnectionTablesAction(connectionId: string, userId?: s
 
 export async function simulateSchemaChangeAction(
   connectionId: string,
-  userId: string | undefined,
+  _userId: string | undefined,
   changeType: ChangeType,
   tableName: string,
   columnName?: string,
   newName?: string
 ): Promise<{ success: boolean; data?: ImpactSimulationResult; error?: string }> {
   try {
-    const uri = await resolveUri(connectionId, userId);
-    if (!uri) return { success: false, error: "Unauthorized or connection not found." };
-
-    const relRes = await getDatabaseRelations(uri);
+    const relRes = await getConnectionRelationsAction(connectionId);
     if (!relRes.success || !relRes.data) {
       return { success: false, error: relRes.error || "Could not load schema." };
     }

@@ -8,6 +8,7 @@ import {
   aiEvaluations,
   auditLogs,
   bridgeSessions,
+  connectionRoles,
   connections,
   databaseUnderstandings,
   docComments,
@@ -15,6 +16,7 @@ import {
   metrics,
   savedQueries,
   schemaDocImages,
+  user,
   workspaceMembers,
 } from "@/src/db/schema";
 import {
@@ -24,10 +26,84 @@ import {
   resolveAuthorizedConnection,
   toSafeConnectionDTO,
 } from "@/src/lib/security/connections";
+import { decryptCredential } from "@/src/lib/security/credentials";
+import { quoteIdentifier } from "@/src/lib/security/sql-safety";
 import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 import { invalidateConnectionCache } from "@/src/lib/cache/cache";
 
 const DELETE_CONFIRMATION_PHRASE = "delete my connection";
+const getPostgres = async () => (await import("postgres")).default;
+
+export type UserProfileSettingsDTO = {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  image: string | null;
+  createdAt: string | null;
+};
+
+export async function getUserProfileSettingsAction(): Promise<{
+  success: boolean;
+  data?: UserProfileSettingsDTO;
+  error?: string;
+}> {
+  try {
+    const userId = await getCurrentSessionUserId();
+    if (!userId) return { success: false, error: "Please sign in first." };
+
+    const [u] = await db
+      .select()
+      .from(user)
+      .where(eq(user.id, userId))
+      .limit(1);
+
+    if (!u) return { success: false, error: "User record not found." };
+
+    return {
+      success: true,
+      data: {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        emailVerified: Boolean(u.emailVerified),
+        image: u.image ?? null,
+        createdAt: u.createdAt?.toISOString() ?? null,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
+
+export async function updateUserProfileSettingsAction(input: {
+  name: string;
+}): Promise<{ success: boolean; name?: string; error?: string }> {
+  try {
+    const userId = await getCurrentSessionUserId();
+    if (!userId) return { success: false, error: "Please sign in first." };
+
+    const name = input.name.trim();
+    if (!name) return { success: false, error: "Display name cannot be empty." };
+    if (name.length > 80) return { success: false, error: "Display name must be 80 characters or fewer." };
+
+    await db
+      .update(user)
+      .set({ name, updatedAt: new Date() })
+      .where(eq(user.id, userId));
+
+    revalidatePath("/dashboard/settings");
+    return { success: true, name };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: redactSecretsFromText(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
 
 export type ConnectionSettingsDTO = {
   id: string;
@@ -39,6 +115,8 @@ export type ConnectionSettingsDTO = {
   hasCustomNeo4j: boolean;
   needsReconnect: boolean;
   isDemo: boolean;
+  isOwner: boolean;
+  roleName: string | null;
   lastScannedAt: string | null;
   latestScanVersion: number;
   createdAt: string | null;
@@ -74,6 +152,8 @@ export async function getConnectionSettingsAction(
           hasCustomNeo4j: false,
           needsReconnect: false,
           isDemo: true,
+          isOwner: false,
+          roleName: "Demo Viewer",
           lastScannedAt: null,
           latestScanVersion: 0,
           createdAt: null,
@@ -87,14 +167,19 @@ export async function getConnectionSettingsAction(
     const [row] = await db
       .select()
       .from(connections)
-      .where(and(eq(connections.id, resolved.id), eq(connections.userId, resolved.userId!)))
+      .where(eq(connections.id, resolved.id))
       .limit(1);
 
     if (!row) {
       return { success: false, error: "Connection not found." };
     }
 
-    const safe = toSafeConnectionDTO(row);
+    const safe = toSafeConnectionDTO(row, {
+      isOwner: resolved.isOwner,
+      workspaceRole: resolved.workspaceRole,
+      roleName: resolved.roleName,
+      allowedFeatures: resolved.allowedFeatures,
+    });
 
     const [[tableCnt], [dashCnt], [metricCnt], [queryCnt], [understandingRow]] = await Promise.all([
       db.select({ n: count() }).from(entities).where(eq(entities.connectionId, row.id)),
@@ -120,6 +205,8 @@ export async function getConnectionSettingsAction(
         hasCustomNeo4j: safe.hasCustomNeo4j,
         needsReconnect: Boolean(safe.needsReconnect),
         isDemo: false,
+        isOwner: resolved.isOwner,
+        roleName: resolved.roleName,
         lastScannedAt: row.lastScannedAt?.toISOString() ?? null,
         latestScanVersion: row.latestScanVersion,
         createdAt: row.createdAt.toISOString(),
@@ -210,16 +297,8 @@ export async function deleteConnectionWithConfirmAction(
       return { success: false, error: "The built-in demo connection cannot be deleted." };
     }
 
-    if (confirmationText.trim().toLowerCase() !== DELETE_CONFIRMATION_PHRASE) {
-      return {
-        success: false,
-        error: `Please type "${DELETE_CONFIRMATION_PHRASE}" exactly to confirm deletion.`,
-      };
-    }
-
-    // Strictly Owner-only for connection deletion
     const resolved = await requireWorkspacePermission(connectionId, "delete_connection", userId);
-    if (!resolved || resolved.userId !== userId) {
+    if (!resolved || !resolved.isOwner) {
       return {
         success: false,
         error: "Unauthorized. Only the connection owner can delete this connection.",
@@ -227,7 +306,12 @@ export async function deleteConnectionWithConfirmAction(
     }
 
     const [target] = await db
-      .select({ id: connections.id, name: connections.name, provider: connections.provider })
+      .select({
+        id: connections.id,
+        name: connections.name,
+        provider: connections.provider,
+        tableUri: connections.tableUri,
+      })
       .from(connections)
       .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)))
       .limit(1);
@@ -236,9 +320,38 @@ export async function deleteConnectionWithConfirmAction(
       return { success: false, error: "Unauthorized or connection not found." };
     }
 
+    const typed = confirmationText.trim();
+    const matchesRepoName = typed === target.name.trim();
+    const matchesLegacyPhrase = typed.toLowerCase() === DELETE_CONFIRMATION_PHRASE;
+    if (!matchesRepoName && !matchesLegacyPhrase) {
+      return {
+        success: false,
+        error: `Please type "${target.name}" exactly to confirm deletion.`,
+      };
+    }
+
+    // If this was a Hosted CSV/Excel schema, drop the isolated Postgres schema cleanly.
+    try {
+      const plainUri = decryptCredential(target.tableUri);
+      if (plainUri.startsWith("hosted-csv://") && process.env.DATABASE_URL?.trim()) {
+        const schemaName = plainUri.slice("hosted-csv://".length).trim();
+        if (/^ds_[a-z0-9_]+$/i.test(schemaName)) {
+          const postgres = await getPostgres();
+          const sqlClient = postgres(process.env.DATABASE_URL.trim(), { ssl: "require", max: 1 });
+          try {
+            await sqlClient.unsafe(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName, "postgres")} CASCADE`);
+          } finally {
+            await sqlClient.end({ timeout: 5 });
+          }
+        }
+      }
+    } catch {
+      // Non-fatal schema cleanup failure shouldn't block deleting metadata row
+    }
+
     // Delete connection row (cascades schema_knowledge, entities, fields, table_indexes,
     // relationships, schema_scans, quality_findings, glossary_terms, knowledge_embeddings,
-    // database_understandings, dashboard_intents).
+    // database_understandings, dashboard_intents, connection_roles).
     await db
       .delete(connections)
       .where(and(eq(connections.id, connectionId), eq(connections.userId, userId)));
@@ -251,6 +364,7 @@ export async function deleteConnectionWithConfirmAction(
       db.delete(metrics).where(eq(metrics.connectionId, connectionId)),
       db.delete(aiEvaluations).where(eq(aiEvaluations.connectionId, connectionId)),
       db.delete(workspaceMembers).where(eq(workspaceMembers.connectionId, connectionId)),
+      db.delete(connectionRoles).where(eq(connectionRoles.connectionId, connectionId)),
       db.delete(docComments).where(eq(docComments.connectionId, connectionId)),
       db.delete(bridgeSessions).where(and(eq(bridgeSessions.connectionId, connectionId), eq(bridgeSessions.userId, userId))),
     ]);

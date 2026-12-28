@@ -43,6 +43,7 @@ import {
   provisionNeo4jDatabaseForConnection,
   testCustomNeo4jConnection,
 } from "@/src/lib/neo4j";
+import { applyRbacSetupForConnection, type RbacSetupInput } from "./rbac";
 import { buildGraphForInference } from "./graphBuilder";
 import { getOrGenerateBusinessReport } from "./rag";
 
@@ -52,6 +53,7 @@ export type StageScanInput = {
   ddl?: string;
   provider?: string;
   dialect?: "postgres" | "mysql" | "snowflake";
+  rbac?: RbacSetupInput;
   customNeo4j?: {
     uri: string;
     user: string;
@@ -70,6 +72,7 @@ export type StageScanInput = {
 export async function connectAndScanForReviewAction(input: StageScanInput): Promise<{
   success: boolean;
   session?: UnderstandingSessionDTO;
+  joinSecret?: string | null;
   error?: string;
 }> {
   try {
@@ -229,6 +232,13 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
       }
     }
 
+    // Apply optional RBAC stage setup before generating Stage 1 draft
+    let joinSecret: string | null = null;
+    if (input.rbac?.enabled) {
+      const rbacRes = await applyRbacSetupForConnection(connectionId, userId, input.rbac);
+      if (rbacRes.success) joinSecret = rbacRes.joinSecret ?? null;
+    }
+
     // Persist ONLY canonical structural metadata (no dashboard, no RAG index yet!)
     const persistedSnapshot = { ...snapshot, connectionId };
     await persistCanonicalSnapshot(connectionId, persistedSnapshot);
@@ -271,6 +281,7 @@ export async function connectAndScanForReviewAction(input: StageScanInput): Prom
 
     return {
       success: true,
+      joinSecret,
       session: {
         id: saved.id,
         connectionId,

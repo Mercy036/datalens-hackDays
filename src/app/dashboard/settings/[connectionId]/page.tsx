@@ -3,26 +3,39 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTheme } from "next-themes";
 import {
   AlertTriangle,
   ArrowRight,
   Check,
+  Copy,
   Database,
   LayoutGrid,
   Loader2,
   Lock,
+  LogOut,
+  Mail,
+  Monitor,
+  Moon,
   Save,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trash2,
+  User,
+  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import DashboardLayout from "@/src/components/dashboard/DashboardLayout";
+import { authClient } from "@/src/components/landing/auth";
 import {
   deleteConnectionWithConfirmAction,
   getConnectionSettingsAction,
+  getUserProfileSettingsAction,
   updateConnectionSettingsAction,
+  updateUserProfileSettingsAction,
   type ConnectionSettingsDTO,
+  type UserProfileSettingsDTO,
 } from "@/src/actions/connectionSettings";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
@@ -38,7 +51,6 @@ import {
 } from "@/src/components/ui/dialog";
 import { InfoTip } from "@/src/components/ui/info-tip";
 
-const CONFIRMATION_PHRASE = "delete my connection";
 const DEMO_ID = "demo-neon-db";
 
 function formatDate(iso: string | null): string {
@@ -61,10 +73,18 @@ export default function ConnectionSettingsPage({
   const { connectionId } = use(params);
   const decodedId = decodeURIComponent(connectionId);
   const router = useRouter();
+  const { theme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<ConnectionSettingsDTO | null>(null);
+
+  // User profile & account settings state
+  const [profile, setProfile] = useState<UserProfileSettingsDTO | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [copiedUserId, setCopiedUserId] = useState(false);
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -75,17 +95,28 @@ export default function ConnectionSettingsPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    getConnectionSettingsAction(decodedId).then((res) => {
+    Promise.all([
+      getConnectionSettingsAction(decodedId),
+      getUserProfileSettingsAction(),
+    ]).then(([connRes, userRes]) => {
       if (!active) return;
-      if (res.success && res.data) {
-        setData(res.data);
-        setName(res.data.name);
-        setDescription(res.data.description ?? "");
+      if (userRes.success && userRes.data) {
+        setProfile(userRes.data);
+        setProfileName(userRes.data.name);
+      }
+      if (connRes.success && connRes.data) {
+        setData(connRes.data);
+        setName(connRes.data.name);
+        setDescription(connRes.data.description ?? "");
       } else {
-        setError(res.error || "Could not load connection settings.");
+        setError(connRes.error || "Could not load connection settings.");
       }
       setLoading(false);
     });
@@ -93,6 +124,23 @@ export default function ConnectionSettingsPage({
       active = false;
     };
   }, [decodedId]);
+
+  const isProfileDirty =
+    profile !== null && profileName.trim().length > 0 && profileName.trim() !== profile.name;
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profileName.trim()) return;
+    setSavingProfile(true);
+    const res = await updateUserProfileSettingsAction({ name: profileName });
+    setSavingProfile(false);
+    if (!res.success) {
+      toast.error(res.error || "Failed to update profile.");
+      return;
+    }
+    setProfile((prev) => (prev ? { ...prev, name: res.name || profileName.trim() } : prev));
+    toast.success("Account profile updated.");
+  };
 
   const isDirty =
     data !== null &&
@@ -122,7 +170,9 @@ export default function ConnectionSettingsPage({
     toast.success("Connection settings saved.");
   };
 
-  const confirmMatches = confirmText.trim().toLowerCase() === CONFIRMATION_PHRASE;
+  const expectedConfirmPhrase = data?.name.trim() || "";
+  const confirmMatches =
+    Boolean(expectedConfirmPhrase) && confirmText.trim() === expectedConfirmPhrase;
 
   const handleDelete = async () => {
     if (!data || data.isDemo || !confirmMatches) return;
@@ -157,15 +207,23 @@ export default function ConnectionSettingsPage({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight">Connection Settings</h1>
-              <InfoTip label="Manage display metadata, review onboarding stages, inspect encrypted connection details, or permanently remove this connection from DataLens." />
+              <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+              <InfoTip label="Manage your account profile, workspace appearance, connection metadata, onboarding stages, or permanently delete a connection." />
             </div>
             <p className="text-sm text-muted-foreground mt-0.5">
-              {data ? `Configure "${data.name}" and manage its lifecycle.` : "Manage connection metadata and lifecycle."}
+              {data
+                ? `Account profile, workspace preferences, and lifecycle controls for "${data.name}".`
+                : "Manage your profile, preferences, and connection lifecycle."}
             </p>
           </div>
           {data && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {data.roleName && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary">
+                  <ShieldCheck className="w-3 h-3" />
+                  Role: {data.roleName}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-secondary/60 px-2.5 py-1 text-[11px] font-medium uppercase tracking-wide text-foreground">
                 <Database className="w-3 h-3 text-primary" />
                 {data.provider}
@@ -176,6 +234,141 @@ export default function ConnectionSettingsPage({
             </div>
           )}
         </div>
+
+        {/* User Account & Profile Card */}
+        {profile && (
+          <div className="rounded-2xl border border-border/70 bg-card/70 p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50">
+              <div>
+                <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                  <User className="w-4 h-4 text-primary" />
+                  Account &amp; Profile
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Personal identity details used across RBAC member stages, audit logs, and comments.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs rounded-lg"
+                onClick={async () => {
+                  await authClient.signOut();
+                  router.push("/");
+                }}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </Button>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="profile-name" className="text-xs">
+                  Full Name
+                </Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="profile-name"
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                    disabled={savingProfile}
+                    maxLength={80}
+                    placeholder="Your display name"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!isProfileDirty || savingProfile}
+                    className="gap-1.5 shrink-0"
+                  >
+                    {savingProfile ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    Save
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">Email Address</Label>
+                <div className="h-9 px-3 rounded-md border border-border/70 bg-secondary/30 flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-mono truncate">
+                    <Mail className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    {profile.email}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+                      profile.emailVerified
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "bg-secondary text-muted-foreground"
+                    }`}
+                  >
+                    {profile.emailVerified ? "Verified" : "Standard"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">User ID</Label>
+                <div className="h-9 px-3 rounded-md border border-border/70 bg-secondary/30 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-mono text-[11px] truncate text-muted-foreground">
+                    {profile.id}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(profile.id);
+                      setCopiedUserId(true);
+                      setTimeout(() => setCopiedUserId(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedUserId ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs">Appearance Theme</Label>
+                <div className="grid grid-cols-3 gap-1.5 h-9">
+                  {[
+                    { id: "light", label: "Light", icon: Sun },
+                    { id: "dark", label: "Dark", icon: Moon },
+                    { id: "system", label: "System", icon: Monitor },
+                  ].map((opt) => {
+                    const Icon = opt.icon;
+                    const active = mounted && theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTheme(opt.id)}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border/70 bg-background hover:bg-secondary/50 text-muted-foreground"
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50 text-[11px] text-muted-foreground">
+              <span>Account created: {formatDate(profile.createdAt)}</span>
+              <span>Zero-Row Privacy Mode: Always enforced for LLM &amp; RAG queries</span>
+            </div>
+          </div>
+        )}
 
         {loading ? (
           <div className="py-24 flex flex-col items-center justify-center gap-2.5 text-xs text-muted-foreground">
@@ -335,6 +528,14 @@ export default function ConnectionSettingsPage({
                     Stage 2: Dashboard Config
                     <ArrowRight className="w-3 h-3 text-muted-foreground" />
                   </Link>
+                  <Link
+                    href={`/dashboard/team/${encodeURIComponent(data.id)}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-secondary/50 hover:bg-secondary px-3 py-1.5 text-xs font-medium transition-colors"
+                  >
+                    <Users className="w-3.5 h-3.5 text-primary" />
+                    Team, RBAC &amp; Secret Key
+                    <ArrowRight className="w-3 h-3 text-muted-foreground" />
+                  </Link>
                 </div>
               )}
 
@@ -355,16 +556,16 @@ export default function ConnectionSettingsPage({
                   <p className="text-xs text-muted-foreground leading-relaxed">
                     Permanently delete <strong className="text-foreground">{data.name}</strong> and all
                     DataLens artifacts associated with it (Data Dictionary, Stage 1 understanding, Stage 2
-                    dashboard preferences, AI dashboards, RAG embeddings, saved queries, metrics, and team
-                    settings). Your actual source SQL database is <strong className="text-foreground">never</strong>{" "}
-                    modified or dropped.
+                    dashboard preferences, AI dashboards, RAG embeddings, saved queries, metrics, RBAC stages, and team
+                    settings). For external SQL databases, your source database is{" "}
+                    <strong className="text-foreground">never</strong> dropped.
                   </p>
                 </div>
                 <Button
                   type="button"
                   variant="destructive"
                   size="sm"
-                  disabled={data.isDemo}
+                  disabled={data.isDemo || !data.isOwner}
                   onClick={() => {
                     setConfirmText("");
                     setDeleteOpen(true);
@@ -380,12 +581,17 @@ export default function ConnectionSettingsPage({
                   The built-in demo database cannot be deleted.
                 </p>
               )}
+              {!data.isDemo && !data.isOwner && (
+                <p className="text-[11px] text-muted-foreground">
+                  Only the connection owner can delete this connection.
+                </p>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {/* Confirmation Dialog */}
+      {/* GitHub-Style Confirmation Dialog */}
       <Dialog
         open={deleteOpen}
         onOpenChange={(open) => {
@@ -401,21 +607,25 @@ export default function ConnectionSettingsPage({
               Delete Connection
             </DialogTitle>
             <DialogDescription className="text-xs leading-relaxed pt-1">
-              This will permanently remove <strong className="text-foreground">{data?.name}</strong> and all
-              its DataLens metadata, dictionaries, AI dashboards, embeddings, metrics, and saved queries. This
-              action cannot be undone.
+              This action <strong>cannot</strong> be undone. This will permanently delete{" "}
+              <strong className="text-foreground">{data?.name}</strong> and remove all associated DataLens
+              metadata, dictionaries, AI dashboards, embeddings, metrics, RBAC stages, and saved queries.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-2 py-2">
             <Label htmlFor="delete-confirm-input" className="text-xs text-muted-foreground">
-              Type <span className="font-mono font-semibold text-foreground select-all">{CONFIRMATION_PHRASE}</span> to confirm:
+              To confirm, type{" "}
+              <span className="font-mono font-semibold text-foreground select-all">
+                {expectedConfirmPhrase}
+              </span>{" "}
+              in the box below:
             </Label>
             <Input
               id="delete-confirm-input"
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
-              placeholder={CONFIRMATION_PHRASE}
+              placeholder={expectedConfirmPhrase}
               autoComplete="off"
               spellCheck={false}
               disabled={deleting}

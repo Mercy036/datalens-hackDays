@@ -346,3 +346,35 @@ export function extractReferencedTables(sql: string): string[] {
   }
   return Array.from(tables);
 }
+
+/**
+ * Ensures SQL running on an isolated hosted CSV/Excel schema cannot reference
+ * internal application schemas (`public`, `pg_catalog`, `information_schema`,
+ * or any other tenant's `ds_*` schema).
+ */
+export function validateHostedSchemaSql(
+  sqlText: string,
+  allowedSchema: string
+): { valid: boolean; reason?: string } {
+  const stripped = stripSqlLiteralsAndComments(sqlText);
+  const schemaRefs = stripped.matchAll(/(?:"([^"]+)"|([a-zA-Z_][a-zA-Z0-9_]*))\s*\./g);
+  const allowedLower = allowedSchema.toLowerCase();
+
+  for (const m of schemaRefs) {
+    const ident = (m[1] ?? m[2] ?? "").toLowerCase();
+    if (!ident) continue;
+    if (
+      ident === "public" ||
+      ident === "pg_catalog" ||
+      ident === "information_schema" ||
+      ident === "pg_toast" ||
+      (ident.startsWith("ds_") && ident !== allowedLower)
+    ) {
+      return {
+        valid: false,
+        reason: `Access to schema "${ident}" is not permitted on this spreadsheet workspace.`,
+      };
+    }
+  }
+  return { valid: true };
+}

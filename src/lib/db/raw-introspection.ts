@@ -73,11 +73,11 @@ export async function resolvePostgresTarget(
   };
 }
 
-export async function getDatabaseMetadata(connectionString: string) {
+export async function getDatabaseMetadata(connectionString: string, schemas?: string[]) {
   const uri = connectionString?.trim();
   if (!uri) return { success: false as const, error: "Connection string is required." };
 
-  const result = await scanDatabase("ad-hoc", uri, { includePolymorphic: false });
+  const result = await scanDatabase("ad-hoc", uri, { includePolymorphic: false, schemas });
   if (!result.success) {
     return { success: false as const, error: result.error };
   }
@@ -86,11 +86,11 @@ export async function getDatabaseMetadata(connectionString: string) {
   return { success: true as const, data: { schema, counts, snapshot: result.snapshot } };
 }
 
-export async function getDatabaseRelations(uri: string) {
+export async function getDatabaseRelations(uri: string, schemas?: string[]) {
   const trimmed = uri?.trim();
   if (!trimmed) return { success: false as const, error: "Connection string is required." };
 
-  const result = await scanDatabase("ad-hoc", trimmed, { includePolymorphic: true });
+  const result = await scanDatabase("ad-hoc", trimmed, { includePolymorphic: true, schemas });
   if (!result.success) {
     return { success: false as const, error: result.error };
   }
@@ -99,11 +99,15 @@ export async function getDatabaseRelations(uri: string) {
   return { success: true as const, data: { schema, relations, snapshot: result.snapshot } };
 }
 
-export async function getTableDetails(connectionString: string, tableName: string) {
+export async function getTableDetails(
+  connectionString: string,
+  tableName: string,
+  preferredSchema?: string | null
+) {
   const postgres = await getPostgres();
   const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const target = await resolvePostgresTarget(sqlConnection, tableName);
+    const target = await resolvePostgresTarget(sqlConnection, tableName, preferredSchema);
     const columns = await sqlConnection`
       SELECT column_name as name, data_type as type, is_nullable, column_default
       FROM information_schema.columns 
@@ -118,7 +122,11 @@ export async function getTableDetails(connectionString: string, tableName: strin
   }
 }
 
-export async function getSingleTableDetails(connectionString: string, tableName: string) {
+export async function getSingleTableDetails(
+  connectionString: string,
+  tableName: string,
+  preferredSchema?: string | null
+) {
   const dialect = detectDialect(connectionString) ?? "postgres";
   if (dialect !== "postgres") {
     const scan = await scanDatabase("ad-hoc", connectionString);
@@ -149,7 +157,7 @@ export async function getSingleTableDetails(connectionString: string, tableName:
   const postgres = await getPostgres();
   const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const target = await resolvePostgresTarget(sqlConnection, tableName);
+    const target = await resolvePostgresTarget(sqlConnection, tableName, preferredSchema);
     const columns = await sqlConnection`
       SELECT 
           c.table_name, 
@@ -197,7 +205,8 @@ export async function getTableRows(
   connectionString: string,
   tableName: string,
   page = 1,
-  pageSize = 50
+  pageSize = 50,
+  preferredSchema?: string | null
 ) {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safePageSize = Math.max(1, Math.min(200, Math.floor(Number(pageSize) || 50)));
@@ -226,7 +235,7 @@ export async function getTableRows(
   const postgres = await getPostgres();
   const sqlConnection = postgres(connectionString, getPostgresDriverOptions(connectionString, 10));
   try {
-    const target = await resolvePostgresTarget(sqlConnection, tableName);
+    const target = await resolvePostgresTarget(sqlConnection, tableName, preferredSchema);
     const data = await sqlConnection.unsafe(
       `SELECT * FROM ${target.quoted} LIMIT $1 OFFSET $2`,
       [safePageSize, offset]
