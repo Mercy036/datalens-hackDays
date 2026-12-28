@@ -44,7 +44,8 @@ export default function DashboardOverview() {
   const [documentedTables, setDocumentedTables] = useState(0);
   const [providerCount, setProviderCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
-  const [lastConnId, setLastConnId] = useState<string>(DEMO_ID);
+  const [lastConnId, setLastConnId] = useState<string>("");
+  const [connReady, setConnReady] = useState(false);
   const [activeTab, setActiveTab] = useState<"dashboard" | "overview">("dashboard");
 
   useEffect(() => {
@@ -53,6 +54,8 @@ export default function DashboardOverview() {
       if (storedId) setLastConnId(storedId);
     } catch {
       // ignore storage errors
+    } finally {
+      setConnReady(true);
     }
 
     const handleConnectionChanged = (event: Event) => {
@@ -73,16 +76,28 @@ export default function DashboardOverview() {
           setConnections(result.data.connections);
           setDocumentedTables(result.data.documentedTables);
           setProviderCount(result.data.providerCount);
+          const list = result.data.connections;
+          let storedId: string | null = null;
           try {
-            if (!localStorage.getItem("last_connection_id") && result.data.connections.length > 0) {
-              setLastConnId(result.data.connections[0].id);
-            }
+            storedId = localStorage.getItem("last_connection_id");
           } catch {
-            if (result.data.connections.length > 0) {
-              setLastConnId(result.data.connections[0].id);
+            storedId = null;
+          }
+          const validStored = storedId ? list.some((c: any) => c.id === storedId) : false;
+          if (!validStored && list.length > 0) {
+            const preferred = list.find((c: any) => !c.needsReconnect) ?? list[0];
+            setLastConnId(preferred.id);
+            try {
+              localStorage.setItem("last_connection_id", preferred.id);
+            } catch {
+              // ignore
             }
+          } else if (!storedId && list.length === 0) {
+            setLastConnId(DEMO_ID);
           }
         }
+      } else {
+        setLastConnId((prev) => prev || DEMO_ID);
       }
       setIsLoading(false);
     }
@@ -278,10 +293,16 @@ export default function DashboardOverview() {
       )}
 
       {activeTab === "dashboard" ? (
-        <AiDashboardWorkspace
-          connectionId={lastConnId}
-          connectionName={activeConnection?.name}
-        />
+        !connReady || !lastConnId || (authLoading && !activeConnection) ? (
+          <div className="py-20 flex justify-center">
+            <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : activeConnection?.needsReconnect ? null : (
+          <AiDashboardWorkspace
+            connectionId={lastConnId}
+            connectionName={activeConnection?.name}
+          />
+        )
       ) : (
         <>
           {/* Inline Workspace Stats */}

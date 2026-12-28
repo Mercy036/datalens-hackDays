@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Sparkles,
   RefreshCw,
@@ -118,12 +118,15 @@ export function AiDashboardWorkspace({
   const [refreshTick, setRefreshTick] = useState(0);
   const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
   const [batchLoading, setBatchLoading] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const loadDashboards = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await getOrCreateDefaultDashboardAction(connectionId);
+      if (seq !== loadSeqRef.current) return;
       if (!res.success || !res.data) {
         setError(res.error || "Unable to load AI dashboard for this database.");
         setDashboards([]);
@@ -136,14 +139,18 @@ export function AiDashboardWorkspace({
         setSectionFilter("all");
       }
     } catch (e: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : "Failed to initialize dashboard.");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [connectionId]);
 
   useEffect(() => {
     loadDashboards();
+    return () => {
+      loadSeqRef.current++;
+    };
   }, [loadDashboards]);
 
   const activeDashboard = dashboards.find((d) => d.id === activeId) ?? dashboards[0] ?? null;
@@ -151,7 +158,7 @@ export function AiDashboardWorkspace({
 
   // Execute ALL widget queries in ONE batched server action call on ONE pooled DB connection
   useEffect(() => {
-    if (!activeDashboard) {
+    if (!activeDashboard || activeDashboard.connectionId !== connectionId) {
       setWidgetResults({});
       setBatchLoading(false);
       return;
@@ -165,6 +172,8 @@ export function AiDashboardWorkspace({
         setWidgetResults(res.results ?? {});
         if (!res.success && res.error) {
           setError(res.error);
+        } else if (res.success) {
+          setError(null);
         }
       })
       .catch((e: unknown) => {
