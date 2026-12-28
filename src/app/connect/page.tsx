@@ -18,6 +18,7 @@ import {
   EyeOff,
   FileCode2,
   FileSpreadsheet,
+  FolderOpen,
   KeyRound,
   Download,
   Laptop,
@@ -27,9 +28,11 @@ import {
   Network,
   RefreshCw,
   RotateCcw,
+  Search,
   Server,
   ShieldCheck,
   Terminal,
+  Trash2,
   Upload,
   User,
 } from "lucide-react";
@@ -46,8 +49,16 @@ import { connectAndScanForReviewAction } from "@/src/actions/understanding";
 import type { UnderstandingSessionDTO } from "@/src/lib/intelligence/understanding-types";
 import { AiUnderstandingPanel } from "@/src/components/connect/AiUnderstandingPanel";
 import { getUserConnections } from "@/src/actions/db";
-import { importSpreadsheetAction } from "@/src/actions/excelImport";
-import { parseSpreadsheetFile, type ParsedSheet } from "@/src/lib/connectors/excel-csv";
+import {
+  importSpreadsheetAction,
+  type SpreadsheetFilePayload,
+} from "@/src/actions/excelImport";
+import { joinConnectionBySecretAction } from "@/src/actions/rbac";
+import {
+  inferSpreadsheetSchema,
+  parseSpreadsheetFile,
+  type ParsedSheet,
+} from "@/src/lib/connectors/excel-csv";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import {
   Dialog,
@@ -86,9 +97,26 @@ export default function ConnectPage() {
   const router = useRouter();
   const { data: session } = authClient.useSession();
 
+  const [connectActionMode, setConnectActionMode] = useState<"create" | "join">("create");
+  const [joinSecretInput, setJoinSecretInput] = useState("");
+  const [isJoining, setIsJoining] = useState(false);
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joinSuccess, setJoinSuccess] = useState<{
+    connectionId: string;
+    connectionName: string;
+    roleName: string | null;
+    redirectPath: string;
+  } | null>(null);
+
   const [selectedDB, setSelectedDB] = useState<SqlFormProvider>("postgresql");
   const [inputMode, setInputMode] = useState<InputMode>("credentials");
   const [connName, setConnName] = useState("");
+  const [scanProgress, setScanProgress] = useState<{
+    percent: number;
+    label: string;
+    detail: string;
+    elapsedSec: number;
+  } | null>(null);
 
   // Structured credentials fields (Host, Port, Database, Username, Password, SSL Mode)
   const [host, setHost] = useState("");
@@ -118,15 +146,110 @@ export default function ConnectPage() {
   const [schemaFileName, setSchemaFileName] = useState<string | null>(null);
   const [isDeployedHost, setIsDeployedHost] = useState(false);
 
-  // Excel / CSV Auto-Import Connector state
-  const [sheetFileName, setSheetFileName] = useState<string | null>(null);
-  const [sheetFileBase64, setSheetFileBase64] = useState<string | null>(null);
+  // Excel / CSV Auto-Import Connector state (supports multi-file / folder upload + 10-15+ Bulk Table Manager + Hosted Workspace)
+  const [spreadsheetFiles, setSpreadsheetFiles] = useState<SpreadsheetFilePayload[]>([]);
   const [parsedSheets, setParsedSheets] = useState<ParsedSheet[]>([]);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
-  const [sheetTargetMode, setSheetTargetMode] = useState<"existing_db" | "schema_only">("existing_db");
+  const [selectedSheetKeys, setSelectedSheetKeys] = useState<string[]>([]);
+  const [tableNameOverrides, setTableNameOverrides] = useState<Record<string, string>>({});
+  const [tableFilterQuery, setTableFilterQuery] = useState("");
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [sheetTargetMode, setSheetTargetMode] = useState<
+    "hosted_workspace" | "existing_db" | "schema_only"
+  >("hosted_workspace");
   const [sheetTargetConnId, setSheetTargetConnId] = useState<string>("");
   const [sheetCustomUri, setSheetCustomUri] = useState<string>("");
   const [savedConnections, setSavedConnections] = useState<SafeConnectionDTO[]>([]);
+
+  const effectiveIncludedSheets = useMemo(() => {
+    const selectedSet = new Set(selectedSheetKeys);
+    return parsedSheets
+      .filter((s) => selectedSet.has(s.tableName))
+      .map((s) => ({
+        ...s,
+        tableName: tableNameOverrides[s.tableName]?.trim() || s.tableName,
+      }));
+  }, [parsedSheets, selectedSheetKeys, tableNameOverrides]);
+
+  const inferredSpreadsheetSchema = useMemo(
+    () =>
+      effectiveIncludedSheets.length > 0
+        ? inferSpreadsheetSchema(effectiveIncludedSheets)
+        : null,
+    [effectiveIncludedSheets]
+  );
+
+  const filteredRosterSheets = useMemo(() => {
+    const q = tableFilterQuery.trim().toLowerCase();
+    if (!q) return parsedSheets.map((s, idx) => ({ sheet: s, idx }));
+    return parsedSheets
+      .map((s, idx) => ({ sheet: s, idx }))
+      .filter(({ sheet }) => {
+        const displayName = (tableNameOverrides[sheet.tableName] || sheet.tableName).toLowerCase();
+        return (
+          displayName.includes(q) ||
+          sheet.sheetName.toLowerCase().includes(q) ||
+          sheet.columns.some((c) => c.name.toLowerCase().includes(q))
+        );
+      });
+  }, [parsedSheets, tableFilterQuery, tableNameOverrides]);
+
+  const ingestSpreadsheetFiles = async (rawFiles: File[]) => {
+    const validFiles = rawFiles.filter((f) => /\.(xlsx|csv|tsv)$/i.test(f.name));
+    if (validFiles.length === 0) {
+      setError("Please select .xlsx, .csv, or .tsv files.");
+      return;
+    }
+    setError(null);
+    if (!connName.trim()) {
+      setConnName(
+        validFiles.length === 1
+          ? validFiles[0].name.replace(/\.(xlsx|csv|tsv)$/i, "")
+          : `${validFiles[0].name.replace(/\.(xlsx|csv|tsv)$/i, "")} (+${validFiles.length - 1} tables)`
+      );
+    }
+    try {
+      const nextPayloads = [...spreadsheetFiles];
+      const existingFileNames = new Set(nextPayloads.map((p) => p.fileName));
+      const nextParsed = [...parsedSheets];
+      const usedTableNames = new Set(nextParsed.map((s) => s.tableName));
+      const newlyAddedKeys: string[] = [];
+
+      for (const file of validFiles) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        const b64 = btoa(binary);
+        if (!existingFileNames.has(file.name)) {
+          existingFileNames.add(file.name);
+          nextPayloads.push({ fileName: file.name, fileBase64: b64 });
+        }
+        const sheets = await parseSpreadsheetFile(file.name, bytes);
+        for (const s of sheets) {
+          let candidate = s.tableName;
+          let suffix = 2;
+          while (usedTableNames.has(candidate)) {
+            candidate = `${s.tableName}_${suffix++}`;
+          }
+          usedTableNames.add(candidate);
+          nextParsed.push({ ...s, tableName: candidate });
+          newlyAddedKeys.push(candidate);
+        }
+      }
+
+      setSpreadsheetFiles(nextPayloads);
+      setParsedSheets(nextParsed);
+      setSelectedSheetKeys((prev) => Array.from(new Set([...prev, ...newlyAddedKeys])));
+      if (nextParsed.length === 0) {
+        setError("No non-empty sheets or rows found in the selected files.");
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to parse spreadsheet.");
+    }
+  };
 
   useEffect(() => {
     if (!session?.user?.id) return;
@@ -320,6 +443,9 @@ export default function ConnectPage() {
   const handleSelectDB = (provider: SqlFormProvider) => {
     setSelectedDB(provider);
     setPort(getDefaultPort(provider));
+    if (inputMode === "spreadsheet" || (provider === "snowflake" && inputMode === "bridge")) {
+      setInputMode("credentials");
+    }
     setError(null);
   };
 
@@ -365,14 +491,89 @@ export default function ConnectPage() {
     Boolean(session?.user?.id) &&
     !isConnecting &&
     (inputMode === "spreadsheet"
-      ? Boolean(sheetFileBase64 && parsedSheets.length > 0) &&
-        (sheetTargetMode === "schema_only" ||
+      ? spreadsheetFiles.length > 0 &&
+        effectiveIncludedSheets.length > 0 &&
+        (sheetTargetMode === "hosted_workspace" ||
+          sheetTargetMode === "schema_only" ||
           Boolean(sheetTargetConnId || sheetCustomUri.trim()))
       : inputMode === "schema"
         ? Boolean(schemaSql.trim())
         : inputMode === "uri"
           ? Boolean(connString.trim())
           : Boolean(host.trim() && database.trim() && username.trim()));
+
+  const handleJoinExistingConnection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session?.user?.id) {
+      setJoinError("Please sign in first to join an existing connection.");
+      return;
+    }
+    setIsJoining(true);
+    setJoinError(null);
+    setJoinSuccess(null);
+    try {
+      const res = await joinConnectionBySecretAction(joinSecretInput);
+      if (!res.success) {
+        setJoinError(res.error);
+        setIsJoining(false);
+        return;
+      }
+      try {
+        localStorage.setItem("last_connection_id", res.connectionId);
+        window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+      } catch {
+        // ignore
+      }
+      setJoinSuccess({
+        connectionId: res.connectionId,
+        connectionName: res.connectionName,
+        roleName: res.roleName,
+        redirectPath: res.redirectPath,
+      });
+      setIsJoining(false);
+      router.push(res.redirectPath);
+    } catch (err: unknown) {
+      setJoinError(
+        err instanceof Error ? err.message : "Failed to verify connection secret key."
+      );
+      setIsJoining(false);
+    }
+  };
+
+  const startLiveProgress = (progressId: string, initialLabel: string, initialDetail: string) => {
+    const startedAt = Date.now();
+    setScanProgress({
+      percent: 10,
+      label: initialLabel,
+      detail: initialDetail,
+      elapsedSec: 0,
+    });
+    const pollTimer = setInterval(async () => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      try {
+        const res = await fetch(`/api/connect/progress?id=${encodeURIComponent(progressId)}`);
+        if (res.ok) {
+          const payload = await res.json();
+          if (payload?.progress) {
+            setScanProgress({
+              percent: payload.progress.percent,
+              label: payload.progress.label,
+              detail: payload.progress.detail,
+              elapsedSec,
+            });
+            return;
+          }
+        }
+      } catch {
+        // retry on next interval
+      }
+      setScanProgress((prev) => (prev ? { ...prev, elapsedSec } : prev));
+    }, 450);
+
+    return () => {
+      clearInterval(pollTimer);
+    };
+  };
 
   const runConnectPipeline = async (
     finalUri: string,
@@ -444,29 +645,59 @@ export default function ConnectPage() {
 
     // Excel -> CSV auto-conversion & import flow
     if (inputMode === "spreadsheet") {
-      if (!sheetFileName || !sheetFileBase64) {
-        setError("Please choose an .xlsx or .csv file to import.");
+      if (spreadsheetFiles.length === 0) {
+        setError("Please choose at least one .xlsx, .csv, or .tsv file to import.");
         return;
       }
       setIsConnecting(true);
       setError(null);
       setSteps([]);
       setConnectedId(null);
+      setScanProgress({
+        percent: 25,
+        label: "Importing CSV & Excel tables",
+        detail: `Parsing ${effectiveIncludedSheets.length} table(s), inferring PK/FK links, and building intelligence…`,
+        elapsedSec: 0,
+      });
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        setScanProgress((prev) =>
+          prev
+            ? {
+                ...prev,
+                percent: Math.min(90, prev.percent + 4),
+                elapsedSec,
+              }
+            : prev
+        );
+      }, 900);
       try {
         const res = await importSpreadsheetAction({
-          fileName: sheetFileName,
-          fileBase64: sheetFileBase64,
+          files: spreadsheetFiles,
+          includedTableNames: selectedSheetKeys,
+          tableNameOverrides,
           targetMode: sheetTargetMode,
           targetConnectionId: sheetTargetConnId || undefined,
           customDbUri: sheetCustomUri.trim() || undefined,
           connectionName: connName.trim() || undefined,
           autoEnrichAi,
         });
+        clearInterval(timer);
         if (!res.success) {
+          setScanProgress(null);
           setError(res.error);
           setIsConnecting(false);
           return;
         }
+        setScanProgress({
+          percent: 100,
+          label: "Import complete",
+          detail: "Opening workspace…",
+          elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+        });
+        const resultSteps = res.steps ?? [];
+        setSteps(resultSteps);
         try {
           localStorage.setItem("last_connection_id", res.connectionId);
           window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
@@ -475,8 +706,13 @@ export default function ConnectPage() {
         }
         setConnectedId(res.connectionId);
         setIsConnecting(false);
-        router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
+        const hasWarnings = resultSteps.some((s) => s.status === "warning");
+        if (!hasWarnings) {
+          router.push(`/dashboard/tables/${encodeURIComponent(res.connectionId)}`);
+        }
       } catch (err: unknown) {
+        clearInterval(timer);
+        setScanProgress(null);
         setError(err instanceof Error ? err.message : "Spreadsheet import failed.");
         setIsConnecting(false);
       }
@@ -489,6 +725,12 @@ export default function ConnectPage() {
       setError(null);
       setSteps([]);
       setConnectedId(null);
+      const progressId = crypto.randomUUID();
+      const stopPolling = startLiveProgress(
+        progressId,
+        "Parsing SQL schema",
+        "Reading CREATE TABLE definitions and inferring relationships…"
+      );
       try {
         const res = await connectAndScanForReviewAction({
           name:
@@ -496,6 +738,7 @@ export default function ConnectPage() {
             schemaFileName?.replace(/\.(sql|ddl|txt)$/i, "") ||
             `${activeMeta.name} Schema`,
           ddl: schemaSql,
+          progressId,
           dialect:
             selectedDB === "postgresql"
               ? "postgres"
@@ -503,14 +746,24 @@ export default function ConnectPage() {
                 ? "mysql"
                 : "snowflake",
         });
+        stopPolling();
         if (!res.success || !res.session) {
+          setScanProgress(null);
           setError(res.error || "Failed to parse and analyze SQL schema.");
           setIsConnecting(false);
           return;
         }
+        setScanProgress({
+          percent: 100,
+          label: "Ready for review",
+          detail: "Opening AI Understanding review…",
+          elapsedSec: 0,
+        });
         setIsConnecting(false);
         setReviewSession(res.session);
       } catch (err: unknown) {
+        stopPolling();
+        setScanProgress(null);
         setError(err instanceof Error ? err.message : "Failed to parse and save the SQL schema.");
         setIsConnecting(false);
       }
@@ -545,10 +798,18 @@ export default function ConnectPage() {
 
     setIsConnecting(true);
     setError(null);
+    const progressId = crypto.randomUUID();
+    const stopPolling = startLiveProgress(
+      progressId,
+      "Validating connection",
+      "Checking connection target and workspace access…"
+    );
 
     try {
       const check = await checkExistingConnectionAction(finalUri);
       if (check.exists) {
+        stopPolling();
+        setScanProgress(null);
         setIsConnecting(false);
         setPendingUri(finalUri);
         setExistingMatch(check.connection);
@@ -566,6 +827,7 @@ export default function ConnectPage() {
           `${activeMeta.name} — ${database.trim() || detectedEnv || "Source"}`,
         uri: finalUri,
         provider: selectedDB,
+        progressId,
         customNeo4j:
           showCustomNeo4j && neo4jUri.trim()
             ? {
@@ -576,14 +838,24 @@ export default function ConnectPage() {
               }
             : null,
       });
+      stopPolling();
       if (!res.success || !res.session) {
+        setScanProgress(null);
         setError(res.error || "Could not scan database metadata.");
         setIsConnecting(false);
         return;
       }
+      setScanProgress({
+        percent: 100,
+        label: "Ready for review",
+        detail: "Opening AI Understanding review…",
+        elapsedSec: 0,
+      });
       setIsConnecting(false);
       setReviewSession(res.session);
     } catch (err: unknown) {
+      stopPolling();
+      setScanProgress(null);
       setError(err instanceof Error ? err.message : "Failed to scan database metadata.");
       setIsConnecting(false);
     }
@@ -615,21 +887,143 @@ export default function ConnectPage() {
 
   return (
     <div className="max-w-4xl mx-auto py-12 px-6">
-      <div className="text-center mb-10">
+      <div className="text-center mb-8">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-semibold mb-4">
           <ShieldCheck className="w-3.5 h-3.5" /> Hybrid Local &amp; Cloud · Zero-Row Privacy
         </div>
-        <h1 className="text-3xl font-bold tracking-tight mb-2">Connect Any SQL Database</h1>
+        <h1 className="text-3xl font-bold tracking-tight mb-2">
+          {connectActionMode === "join"
+            ? "Join Existing Connection"
+            : "Connect Any Data Source"}
+        </h1>
         <p className="text-muted-foreground max-w-xl mx-auto text-sm">
-          Enter your host, database, username, and password — or paste a connection URI. Special characters in passwords are encoded automatically.
+          {connectActionMode === "join"
+            ? "Enter the Secret Key shared by your connection owner to unlock access for your assigned role."
+            : "Connect PostgreSQL, MySQL, Snowflake, SQL dumps, or CSV/Excel multi-table datasets. Configure team RBAC anytime under Team in the sidebar."}
         </p>
+
+        {/* Create New vs Join Existing Connection Mode Switch */}
+        <div className="inline-flex p-1 mt-5 rounded-xl bg-muted/70 border border-border gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setConnectActionMode("create");
+              setJoinError(null);
+            }}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              connectActionMode === "create"
+                ? "bg-background shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" /> Create New Connection
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConnectActionMode("join");
+              setError(null);
+            }}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+              connectActionMode === "join"
+                ? "bg-background shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" /> Join Existing Connection
+          </button>
+        </div>
       </div>
 
-      {/* Database Type Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-8">
+      {connectActionMode === "join" ? (
+        <div className="max-w-xl mx-auto">
+          <form
+            onSubmit={handleJoinExistingConnection}
+            className="rounded-2xl border border-border bg-card/70 p-6 space-y-5 shadow-sm"
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-primary/10 text-primary shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold">Enter Connection Secret Key</h2>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  Your signed-in email ({" "}
+                  <span className="font-mono font-medium text-foreground">
+                    {session?.user?.email ?? "not signed in"}
+                  </span>{" "}
+                  ) is verified against the owner&apos;s stage roster to assign your role and sidebar features automatically.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                Secret Key
+              </label>
+              <Input
+                type="text"
+                required
+                placeholder="dl_join_..."
+                value={joinSecretInput}
+                onChange={(e) => setJoinSecretInput(e.target.value)}
+                className="h-11 font-mono text-sm"
+              />
+            </div>
+
+            {joinError && (
+              <div className="p-3.5 text-xs bg-destructive/10 border border-destructive/25 text-destructive rounded-xl flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{joinError}</span>
+              </div>
+            )}
+
+            {joinSuccess && (
+              <div className="p-3.5 text-xs bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 rounded-xl flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">
+                    Joined {joinSuccess.connectionName}
+                    {joinSuccess.roleName ? ` as ${joinSuccess.roleName}` : ""}
+                  </p>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    Redirecting to your permitted workspace…
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <Button
+              type="submit"
+              disabled={!session?.user?.id || !joinSecretInput.trim() || isJoining}
+              className="w-full h-11 text-sm font-semibold"
+            >
+              {isJoining ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Verifying Secret Key…
+                </>
+              ) : (
+                <>
+                  Join Connection <ArrowRight className="ml-2 h-4 w-4" />
+                </>
+              )}
+            </Button>
+
+            {!session && (
+              <p className="text-xs text-center text-destructive">
+                Please sign in first so DataLens can match your email against the connection roster.
+              </p>
+            )}
+          </form>
+        </div>
+      ) : (
+        <>
+      {/* Data Source Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         {databases.map((db) => {
           const Icon = db.icon;
-          const isSelected = selectedDB === db.id;
+          const isSelected = inputMode !== "spreadsheet" && selectedDB === db.id;
 
           return (
             <Card
@@ -650,6 +1044,27 @@ export default function ConnectPage() {
             </Card>
           );
         })}
+
+        <Card
+          className={`relative p-5 cursor-pointer border-2 transition-all hover:shadow-md ${
+            inputMode === "spreadsheet" ? "border-primary bg-primary/5" : "border-border"
+          }`}
+          onClick={() => {
+            setInputMode("spreadsheet");
+            setError(null);
+          }}
+        >
+          {inputMode === "spreadsheet" && (
+            <CheckCircle2 className="absolute top-3 right-3 w-5 h-5 text-primary" />
+          )}
+          <div className="flex flex-col items-center text-center gap-2">
+            <FileSpreadsheet className="w-10 h-10 text-emerald-500" />
+            <span className="font-semibold text-base">CSV / Excel</span>
+            <span className="text-[11px] text-muted-foreground">
+              Multi-file &amp; 10–15+ sheet workbooks
+            </span>
+          </div>
+        </Card>
       </div>
 
       <div className="max-w-2xl mx-auto space-y-5">
@@ -657,10 +1072,14 @@ export default function ConnectPage() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <label className="flex items-center gap-2 text-sm font-medium">
-              <Database className="w-4 h-4 text-muted-foreground" />
-              Connection Name
+              {inputMode === "spreadsheet" ? (
+                <FileSpreadsheet className="w-4 h-4 text-emerald-500" />
+              ) : (
+                <Database className="w-4 h-4 text-muted-foreground" />
+              )}
+              {inputMode === "spreadsheet" ? "Workspace / Dataset Name" : "Connection Name"}
             </label>
-            {detectedEnv && (
+            {inputMode !== "spreadsheet" && detectedEnv && (
               <Badge
                 className={
                   detectedEnv === "local"
@@ -681,93 +1100,99 @@ export default function ConnectPage() {
             )}
           </div>
           <Input
-            placeholder={`e.g. My Local ${activeMeta.name} DB`}
+            placeholder={
+              inputMode === "spreadsheet"
+                ? "e.g. Sales & Operations Spreadsheets"
+                : `e.g. My Local ${activeMeta.name} DB`
+            }
             value={connName}
             onChange={(e) => setConnName(e.target.value)}
             className="h-10"
           />
         </div>
 
-        {/* Input Mode Switch */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 p-1 rounded-xl bg-muted/60 border border-border gap-1">
-          <ActionTooltip label="Enter host, port, database, username, and password separately">
-            <button
-              type="button"
-              onClick={() => handleSwitchMode("credentials")}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "credentials"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+        {/* Input Mode Switch (SQL sources only — scoped to PostgreSQL, MySQL, Snowflake) */}
+        {inputMode !== "spreadsheet" && (
+          <div
+            className={`grid p-1 rounded-xl bg-muted/60 border border-border gap-1 ${
+              selectedDB === "snowflake" ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-4"
+            }`}
+          >
+            <ActionTooltip label="Enter host, port, database, username, and password separately">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("credentials")}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "credentials"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Credentials
+              </button>
+            </ActionTooltip>
+            <ActionTooltip
+              label={
+                selectedDB === "snowflake"
+                  ? "Paste a full snowflake:// URI"
+                  : selectedDB === "mysql"
+                    ? "Paste a full mysql:// URI"
+                    : "Paste a full postgresql:// URI"
+              }
             >
-              <KeyRound className="w-3.5 h-3.5" /> Credentials
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Paste a full postgresql://, mysql://, or snowflake:// URI">
-            <button
-              type="button"
-              onClick={() => handleSwitchMode("uri")}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "uri"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" /> Paste URI
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Connect your live local 127.0.0.1 DB directly from your laptop — no .sql upload, no ngrok, and password stays local!">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("bridge");
-                setError(null);
-                if (selectedDB === "postgresql" && bridgeLocalUri.startsWith("mysql://")) {
-                  setBridgeLocalUri("postgresql://postgres:password@127.0.0.1:5432/mydb");
-                }
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "bridge"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Terminal className="w-3.5 h-3.5" /> Local Bridge
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Upload a .sql schema dump (zero network required)">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("schema");
-                setError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "schema"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
-            </button>
-          </ActionTooltip>
-          <ActionTooltip label="Automatically convert Excel (.xlsx) sheets to CSV, infer SQL schema, and import into your database">
-            <button
-              type="button"
-              onClick={() => {
-                setInputMode("spreadsheet");
-                setError(null);
-              }}
-              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                inputMode === "spreadsheet"
-                  ? "bg-background shadow-sm text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Excel / CSV
-            </button>
-          </ActionTooltip>
-        </div>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("uri")}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "uri"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" /> Paste URI
+              </button>
+            </ActionTooltip>
+            {selectedDB !== "snowflake" && (
+              <ActionTooltip label="Connect your live local 127.0.0.1 DB directly from your laptop — no .sql upload, no ngrok, and password stays local!">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputMode("bridge");
+                    setError(null);
+                    if (selectedDB === "postgresql" && bridgeLocalUri.startsWith("mysql://")) {
+                      setBridgeLocalUri("postgresql://postgres:password@127.0.0.1:5432/mydb");
+                    } else if (selectedDB === "mysql" && bridgeLocalUri.startsWith("postgresql://")) {
+                      setBridgeLocalUri("mysql://root:root@127.0.0.1:3306/mydb");
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                    inputMode === "bridge"
+                      ? "bg-background shadow-sm text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Terminal className="w-3.5 h-3.5" /> Local Bridge
+                </button>
+              </ActionTooltip>
+            )}
+            <ActionTooltip label={`Upload a ${activeMeta.name} .sql schema dump (zero network required)`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setInputMode("schema");
+                  setError(null);
+                }}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all ${
+                  inputMode === "schema"
+                    ? "bg-background shadow-sm text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <FileCode2 className="w-3.5 h-3.5" /> Upload .sql
+              </button>
+            </ActionTooltip>
+          </div>
+        )}
 
         {/* Helpful automatic callout when user enters localhost/127.0.0.1 on a cloud deployment */}
         {isDeployedHost && detectedEnv === "local" && inputMode !== "schema" && inputMode !== "bridge" && (
@@ -814,114 +1239,304 @@ export default function ConnectPage() {
           </div>
         )}
 
-        {/* Excel / CSV Auto-Import Connector */}
+        {/* Excel / CSV Bulk Multi-Table Connector */}
         {inputMode === "spreadsheet" ? (
           <div className="space-y-4 p-5 rounded-xl border bg-card/60">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="text-sm font-semibold inline-flex items-center gap-1.5">
-                  Excel-to-CSV Auto-Import Connector
-                  <InfoTip label="Automatically converts .xlsx worksheets into clean RFC-4180 CSV, infers SQL column types, creates tables, and imports rows into PostgreSQL or MySQL." />
+                  CSV &amp; Excel Multi-Table Connector
+                  <InfoTip label="Built for single files or 10–15+ table datasets: drag & drop files or an entire folder, filter/select/rename tables, review inferred PK/FK links, and run full SQL, Dashboard, Chat, Lineage, AI Docs & Quality." />
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Upload any <code className="font-mono">.xlsx</code>, <code className="font-mono">.csv</code>, or <code className="font-mono">.tsv</code> file — sheets are automatically converted to CSV and imported.
+                  Drop 1 or 15+ <code className="font-mono">.xlsx</code>, <code className="font-mono">.csv</code>, or <code className="font-mono">.tsv</code> files (or pick an entire folder).
                 </p>
               </div>
-              <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-secondary text-xs font-medium transition-colors">
-                <Upload className="w-3.5 h-3.5" />
-                {sheetFileName ? sheetFileName : "Choose .xlsx / .csv"}
-                <input
-                  type="file"
-                  accept=".xlsx,.csv,.tsv"
-                  className="hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    setError(null);
-                    setSheetFileName(file.name);
-                    if (!connName.trim()) {
-                      setConnName(file.name.replace(/\.(xlsx|csv|tsv)$/i, ""));
-                    }
-                    try {
-                      const buf = await file.arrayBuffer();
-                      const bytes = new Uint8Array(buf);
-                      let binary = "";
-                      for (let i = 0; i < bytes.length; i++) {
-                        binary += String.fromCharCode(bytes[i]);
-                      }
-                      setSheetFileBase64(btoa(binary));
-                      const sheets = await parseSpreadsheetFile(file.name, bytes);
-                      setParsedSheets(sheets);
-                      setActiveSheetIdx(0);
-                      if (sheets.length === 0) {
-                        setError("No non-empty sheets or rows found in the file.");
-                      }
-                    } catch (err: unknown) {
-                      setParsedSheets([]);
-                      setError(err instanceof Error ? err.message : "Failed to parse spreadsheet.");
-                    }
+              {parsedSheets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSpreadsheetFiles([]);
+                    setParsedSheets([]);
+                    setSelectedSheetKeys([]);
+                    setTableNameOverrides({});
+                    setActiveSheetIdx(0);
+                    setTableFilterQuery("");
                   }}
-                />
-              </label>
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border text-[11px] font-medium text-muted-foreground hover:text-destructive hover:border-destructive/40 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" /> Clear All
+                </button>
+              )}
+            </div>
+
+            {/* Drag & Drop + Multi-File + Folder Upload Zone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingFiles(true);
+              }}
+              onDragLeave={() => setIsDraggingFiles(false)}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setIsDraggingFiles(false);
+                const dropped = Array.from(e.dataTransfer.files ?? []);
+                if (dropped.length > 0) await ingestSpreadsheetFiles(dropped);
+              }}
+              className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
+                isDraggingFiles
+                  ? "border-primary bg-primary/10"
+                  : "border-border/80 bg-background/50 hover:border-primary/50"
+              }`}
+            >
+              <FileSpreadsheet className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+              <p className="text-xs font-medium">
+                Drag &amp; drop CSV or Excel workbooks here (supports 10–15+ files at once)
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-0.5 mb-3">
+                New drops append cleanly to your workspace table list below.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-secondary text-xs font-medium transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  {spreadsheetFiles.length > 0 ? "Add More Files" : "Choose Files (.xlsx / .csv)"}
+                  <input
+                    type="file"
+                    accept=".xlsx,.csv,.tsv"
+                    multiple
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = "";
+                      if (files.length > 0) await ingestSpreadsheetFiles(files);
+                    }}
+                  />
+                </label>
+
+                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-background hover:bg-secondary text-xs font-medium transition-colors">
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  Upload Folder
+                  <input
+                    type="file"
+                    multiple
+                    webkitdirectory=""
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = "";
+                      if (files.length > 0) await ingestSpreadsheetFiles(files);
+                    }}
+                  />
+                </label>
+              </div>
             </div>
 
             {parsedSheets.length > 0 && (
               <div className="space-y-3 rounded-xl border border-border/70 bg-background/70 p-3.5">
+                {/* Bulk Table Manager Header (handles 10-15+ tables cleanly) */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {parsedSheets.map((s, idx) => (
-                      <button
-                        key={s.tableName}
-                        type="button"
-                        onClick={() => setActiveSheetIdx(idx)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-mono transition-colors ${
-                          activeSheetIdx === idx
-                            ? "bg-primary text-primary-foreground font-semibold"
-                            : "bg-secondary text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {s.sheetName} ({s.rows.length} rows)
-                      </button>
-                    ))}
+                  <div className="text-xs font-semibold">
+                    Bulk Table Manager{" "}
+                    <span className="font-normal text-muted-foreground">
+                      ({selectedSheetKeys.length}/{parsedSheets.length} selected ·{" "}
+                      {effectiveIncludedSheets.reduce((acc, s) => acc + s.rows.length, 0).toLocaleString()} total rows ·{" "}
+                      {inferredSpreadsheetSchema?.relationships.length ?? 0} auto-linked FKs)
+                    </span>
                   </div>
-                  {parsedSheets[activeSheetIdx] && (
+                  <div className="flex items-center gap-2 text-[11px]">
                     <button
                       type="button"
-                      onClick={() => {
-                        const sh = parsedSheets[activeSheetIdx];
-                        const blob = new Blob([sh.csv], { type: "text/csv;charset=utf-8" });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = url;
-                        a.download = `${sh.tableName}.csv`;
-                        a.click();
-                        URL.revokeObjectURL(url);
-                      }}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      onClick={() => setSelectedSheetKeys(parsedSheets.map((s) => s.tableName))}
+                      className="text-primary hover:underline font-medium"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      Download {parsedSheets[activeSheetIdx].tableName}.csv
+                      Select All
                     </button>
-                  )}
+                    <span className="text-muted-foreground">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSheetKeys([])}
+                      className="text-muted-foreground hover:text-foreground font-medium"
+                    >
+                      Deselect All
+                    </button>
+                  </div>
                 </div>
 
+                {/* Search box when dealing with many tables */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <Input
+                    value={tableFilterQuery}
+                    onChange={(e) => setTableFilterQuery(e.target.value)}
+                    placeholder="Filter tables or column names (helpful for 10–15+ tables)…"
+                    className="h-8 pl-8 text-xs"
+                  />
+                </div>
+
+                {/* Scrollable Bulk Table List */}
+                <div className="max-h-64 overflow-y-auto rounded-lg border border-border/60 divide-y divide-border/50 bg-background">
+                  {filteredRosterSheets.map(({ sheet, idx }) => {
+                    const isChecked = selectedSheetKeys.includes(sheet.tableName);
+                    const finalName = tableNameOverrides[sheet.tableName] ?? sheet.tableName;
+                    const pkCol = inferredSpreadsheetSchema?.primaryKeys[finalName.trim() || sheet.tableName];
+                    const fkCount =
+                      inferredSpreadsheetSchema?.relationships.filter(
+                        (r) => r.sourceTable === (finalName.trim() || sheet.tableName)
+                      ).length ?? 0;
+
+                    return (
+                      <div
+                        key={sheet.tableName}
+                        className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          activeSheetIdx === idx ? "bg-primary/5" : "hover:bg-muted/30"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              setSelectedSheetKeys((prev) =>
+                                e.target.checked
+                                  ? [...prev, sheet.tableName]
+                                  : prev.filter((k) => k !== sheet.tableName)
+                              );
+                            }}
+                          />
+                          <input
+                            type="text"
+                            value={finalName}
+                            onChange={(e) =>
+                              setTableNameOverrides((prev) => ({
+                                ...prev,
+                                [sheet.tableName]: e.target.value,
+                              }))
+                            }
+                            aria-label={`Table name for ${sheet.sheetName}`}
+                            className="h-7 px-2 rounded border border-border/70 bg-background font-mono text-xs min-w-[140px] max-w-[220px] flex-1"
+                          />
+                          <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                            {sheet.rows.length} rows · {sheet.columns.length} cols
+                          </span>
+                          {pkCol && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20">
+                              PK: {pkCol}
+                            </span>
+                          )}
+                          {fkCount > 0 && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                              {fkCount} FK{fkCount > 1 ? "s" : ""}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setActiveSheetIdx(idx)}
+                            className={`px-2 py-1 rounded text-[11px] font-medium transition-colors ${
+                              activeSheetIdx === idx
+                                ? "bg-primary text-primary-foreground"
+                                : "bg-secondary text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            Preview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setParsedSheets((prev) => prev.filter((_, i) => i !== idx));
+                              setSelectedSheetKeys((prev) =>
+                                prev.filter((k) => k !== sheet.tableName)
+                              );
+                              setActiveSheetIdx(0);
+                            }}
+                            title="Remove table"
+                            className="p-1 rounded text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Table Schema + CSV Preview */}
                 {parsedSheets[activeSheetIdx] && (
-                  <>
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold font-mono text-foreground">
+                        Preview:{" "}
+                        {tableNameOverrides[parsedSheets[activeSheetIdx].tableName]?.trim() ||
+                          parsedSheets[activeSheetIdx].tableName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const sh = parsedSheets[activeSheetIdx];
+                          const downloadName =
+                            tableNameOverrides[sh.tableName]?.trim() || sh.tableName;
+                          const blob = new Blob([sh.csv], { type: "text/csv;charset=utf-8" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = `${downloadName}.csv`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download CSV
+                      </button>
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {parsedSheets[activeSheetIdx].columns.map((c) => (
-                        <span
-                          key={c.name}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted border border-border/60"
-                        >
-                          {c.name}: <span className="text-primary">{c.sqlType}</span>
-                        </span>
-                      ))}
+                      {parsedSheets[activeSheetIdx].columns.map((c) => {
+                        const effectiveName =
+                          tableNameOverrides[parsedSheets[activeSheetIdx].tableName]?.trim() ||
+                          parsedSheets[activeSheetIdx].tableName;
+                        const isPk =
+                          inferredSpreadsheetSchema?.primaryKeys[effectiveName] === c.name;
+                        const fk = inferredSpreadsheetSchema?.relationships.find(
+                          (r) => r.sourceTable === effectiveName && r.sourceColumn === c.name
+                        );
+                        return (
+                          <span
+                            key={c.name}
+                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted border border-border/60"
+                          >
+                            {isPk ? "PK " : fk ? "FK " : ""}
+                            {c.name}: <span className="text-primary">{c.sqlType}</span>
+                          </span>
+                        );
+                      })}
                     </div>
                     <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-muted/30 p-2.5 text-[11px] font-mono leading-relaxed">
                       {parsedSheets[activeSheetIdx].csv.split("\n").slice(0, 6).join("\n")}
                     </pre>
-                  </>
+                  </div>
                 )}
+
+                {inferredSpreadsheetSchema &&
+                  inferredSpreadsheetSchema.relationships.length > 0 && (
+                    <div className="pt-2 border-t border-border/50 space-y-1">
+                      <p className="text-[11px] font-semibold text-muted-foreground">
+                        Auto-Detected Cross-Table Relationships (Lineage, ER Diagram &amp; AI Joins ·{" "}
+                        {inferredSpreadsheetSchema.relationships.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        {inferredSpreadsheetSchema.relationships.map((rel, i) => (
+                          <span
+                            key={i}
+                            className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                          >
+                            {rel.sourceTable}.{rel.sourceColumn} -&gt; {rel.targetTable}.{rel.targetColumn}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
               </div>
             )}
 
@@ -929,7 +1544,21 @@ export default function ConnectPage() {
               <label className="text-xs font-medium text-muted-foreground block">
                 Import Destination
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSheetTargetMode("hosted_workspace")}
+                  className={`p-3 rounded-lg border text-left text-xs transition-all ${
+                    sheetTargetMode === "hosted_workspace"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-primary/40"
+                  }`}
+                >
+                  <p className="font-semibold">DataLens Hosted SQL</p>
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Full PostgreSQL sandbox — runs SQL, Dashboard, Chat, Lineage, AI Docs &amp; Quality.
+                  </p>
+                </button>
                 <button
                   type="button"
                   onClick={() => setSheetTargetMode("existing_db")}
@@ -939,9 +1568,9 @@ export default function ConnectPage() {
                       : "border-border hover:border-primary/40"
                   }`}
                 >
-                  <p className="font-semibold">Import into PostgreSQL / MySQL</p>
+                  <p className="font-semibold">External PostgreSQL / MySQL</p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
-                    Auto-creates tables, inserts CSV rows, and scans into DataLens.
+                    Auto-creates tables, inserts CSV rows, and scans your target DB.
                   </p>
                 </button>
                 <button
@@ -955,7 +1584,7 @@ export default function ConnectPage() {
                 >
                   <p className="font-semibold">Schema-Only Connection</p>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
-                    Registers inferred schema in DataLens without writing to a DB.
+                    Registers inferred schema &amp; lineage in DataLens without row storage.
                   </p>
                 </button>
               </div>
@@ -1396,7 +2025,8 @@ export default function ConnectPage() {
           Encrypted at rest with AES-256-GCM. Passwords and row-level data are never exposed to the browser or AI providers.
         </p>
 
-        {/* Optional Custom Neo4j Graph DB */}
+        {/* Optional Custom Neo4j Graph DB (SQL sources only) */}
+        {inputMode !== "spreadsheet" && (
         <div className="border rounded-xl overflow-hidden bg-card/50">
           <button
             type="button"
@@ -1486,6 +2116,7 @@ export default function ConnectPage() {
             </div>
           )}
         </div>
+        )}
 
         {/* Automatic AI Enrichment Toggle */}
         <label className="flex items-start gap-3 p-3.5 rounded-xl border bg-muted/20 cursor-pointer">
@@ -1512,8 +2143,31 @@ export default function ConnectPage() {
           </div>
         )}
 
+        {isConnecting && scanProgress && (
+          <div className="rounded-xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground flex items-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+                {scanProgress.label}
+              </span>
+              <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
+                {scanProgress.percent}% · {scanProgress.elapsedSec}s
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
+                style={{ width: `${scanProgress.percent}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {scanProgress.detail}
+            </p>
+          </div>
+        )}
+
         {steps.length > 0 && (
-          <div className="border rounded-xl p-4 bg-card space-y-2">
+          <div className="border rounded-xl p-4 bg-card space-y-3">
             <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
               Initialization Summary
             </p>
@@ -1534,6 +2188,7 @@ export default function ConnectPage() {
                 </div>
               </div>
             ))}
+
             {connectedId && (
               <Button
                 className="w-full mt-3"
@@ -1559,11 +2214,16 @@ export default function ConnectPage() {
             {isConnecting ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                Scanning Metadata &amp; Analyzing Structure...
+                {inputMode === "spreadsheet"
+                  ? "Importing Tables & Building Intelligence..."
+                  : "Scanning Metadata & Analyzing Structure..."}
               </>
             ) : (
               <>
-                Scan &amp; Review Understanding <ArrowRight className="ml-2 w-5 h-5" />
+                {inputMode === "spreadsheet"
+                  ? "Import & Build Intelligence"
+                  : "Scan & Review Understanding"}{" "}
+                <ArrowRight className="ml-2 w-5 h-5" />
               </>
             )}
           </Button>
@@ -1575,6 +2235,8 @@ export default function ConnectPage() {
           </p>
         )}
       </div>
+        </>
+      )}
 
       {/* Already-Scanned Database Popup */}
       <Dialog

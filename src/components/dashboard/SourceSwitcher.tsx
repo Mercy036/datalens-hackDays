@@ -211,14 +211,16 @@ export function SourceSwitcher({
                     <p className="text-[10px] text-muted-foreground font-mono truncate">
                       {c.needsReconnect
                         ? `Needs reconnect · ${c.id.slice(0, 6)}`
-                        : (() => {
-                            const hostDb = c.redactedUri
-                              ?.replace(/^[a-z]+:\/\/(?:\*\*\*:\*\*\*@)?/i, "")
-                              .split("?")[0];
-                            return hostDb && hostDb !== "***"
-                              ? `${c.provider} · ${hostDb}`
-                              : `${c.provider} · ${c.environment} · #${c.id.slice(0, 6)}`;
-                          })()}
+                        : !c.isOwner && c.roleName
+                          ? `${c.provider} · ${c.roleName}`
+                          : (() => {
+                              const hostDb = c.redactedUri
+                                ?.replace(/^[a-z]+:\/\/(?:\*\*\*:\*\*\*@)?/i, "")
+                                .split("?")[0];
+                              return hostDb && hostDb !== "***"
+                                ? `${c.provider} · ${hostDb}`
+                                : `${c.provider} · ${c.environment} · #${c.id.slice(0, 6)}`;
+                            })()}
                     </p>
                   </div>
                 </div>

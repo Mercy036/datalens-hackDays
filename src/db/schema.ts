@@ -118,6 +118,9 @@ export const connections = pgTable("connections", {
   lastScannedAt: timestamp("last_scanned_at"),
   lastSchemaHash: text("last_schema_hash"),
   latestScanVersion: integer("latest_scan_version").notNull().default(0),
+  rbacEnabled: boolean("rbac_enabled").notNull().default(false),
+  joinSecretHash: text("join_secret_hash"),
+  joinSecretEncrypted: text("join_secret_encrypted"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (t) => [
@@ -391,17 +394,37 @@ export const aiEvaluations = pgTable("ai_evaluations", {
   index("idx_ai_evals_created").on(t.createdAt),
 ]);
 
+// Custom RBAC Stages / Roles per Connection
+export const connectionRoles = pgTable("connection_roles", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id")
+    .notNull()
+    .references(() => connections.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  allowedFeatures: jsonb("allowed_features").$type<string[]>().notNull().default([]),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_connection_roles_conn").on(t.connectionId),
+]);
+
 // Enterprise Workspace Role Assignments
 export const workspaceMembers = pgTable("workspace_members", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   connectionId: text("connection_id").notNull(),
   email: text("email").notNull(),
   role: text("role").notNull().default("viewer"),
+  roleId: text("role_id").references(() => connectionRoles.id, { onDelete: "set null" }),
+  roleName: text("role_name"),
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  joinedAt: timestamp("joined_at"),
   invitedBy: text("invited_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (t) => [
   index("idx_workspace_members_conn").on(t.connectionId),
+  index("idx_workspace_members_user").on(t.userId),
 ]);
 
 // Collaborative Documentation Comments on Tables / Columns

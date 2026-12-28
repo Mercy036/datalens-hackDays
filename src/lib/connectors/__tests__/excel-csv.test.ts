@@ -3,10 +3,18 @@ import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import {
   buildParsedSheet,
+  buildQualifiedCreateTableDdl,
+  inferSpreadsheetSchema,
   parseCsvText,
   parseSpreadsheetFile,
   toCsvString,
 } from "../excel-csv";
+import { validateHostedSchemaSql } from "../../security/sql-safety";
+import {
+  DEFAULT_RBAC_STAGES,
+  getFirstAllowedRoute,
+  mapStageNameToLegacyRole,
+} from "../../security/rbac";
 
 function buildTestZip(files: Record<string, string>): Uint8Array {
   const localParts: Buffer[] = [];
@@ -101,5 +109,118 @@ describe("Excel-to-CSV Connector", () => {
     const sheet = buildParsedSheet("s1", "s1", parsed);
     assert.ok(sheet);
     assert.deepEqual(sheet.rows[0], ["hello, world", 'x"y']);
+  });
+});
+
+describe("Excel/CSV schema & PK/FK inference", () => {
+  it("infers PKs and cross-file FKs cleanly", async () => {
+    const customersCsv = new TextEncoder().encode(
+      [
+        "customer_id,full_name,email,active",
+        "101,Ada Lovelace,ada@example.com,true",
+        "102,Grace Hopper,grace@example.com,true",
+      ].join("\n")
+    );
+    const ordersCsv = new TextEncoder().encode(
+      [
+        "order_id,customer_id,total_amount,created_at",
+        "5001,101,149.99,2026-01-05",
+        "5002,102,299.50,2026-01-06",
+      ].join("\n")
+    );
+
+    const [customersSheet] = await parseSpreadsheetFile("customers.csv", customersCsv);
+    const [ordersSheet] = await parseSpreadsheetFile("orders.csv", ordersCsv);
+
+    const schema = inferSpreadsheetSchema([customersSheet, ordersSheet]);
+    assert.equal(schema.primaryKeys.customers, "customer_id");
+    assert.equal(schema.primaryKeys.orders, "order_id");
+
+    assert.equal(schema.relationships.length, 1);
+    assert.deepEqual(schema.relationships[0], {
+      sourceTable: "orders",
+      sourceColumn: "customer_id",
+      targetTable: "customers",
+      targetColumn: "customer_id",
+      relationType: "one_to_one",
+    });
+
+    const ddl = buildQualifiedCreateTableDdl(
+      ordersSheet,
+      "ds_abc123",
+      "postgres",
+      schema.primaryKeys.orders
+    );
+    assert.match(ddl, /CREATE TABLE IF NOT EXISTS "ds_abc123"\."orders"/);
+    assert.match(ddl, /"order_id" INTEGER PRIMARY KEY/);
+  });
+
+  it("detects one_to_many when multiple child rows reference one parent PK", async () => {
+    const deptCsv = new TextEncoder().encode(
+      "dept_id,dept_name\n1,Engineering\n2,Finance\n"
+    );
+    const empCsv = new TextEncoder().encode(
+      "emp_id,dept_id,salary\n1,1,120000\n2,1,115000\n3,2,98000\n"
+    );
+
+    const [dept] = await parseSpreadsheetFile("departments.csv", deptCsv);
+    const [emp] = await parseSpreadsheetFile("employees.csv", empCsv);
+    const schema = inferSpreadsheetSchema([dept, emp]);
+
+    assert.equal(schema.primaryKeys.departments, "dept_id");
+    assert.equal(schema.primaryKeys.employees, "emp_id");
+    assert.equal(schema.relationships.length, 1);
+    assert.equal(schema.relationships[0].relationType, "one_to_many");
+  });
+});
+
+describe("Hosted CSV schema SQL isolation", () => {
+  it("allows unqualified and own-schema queries", () => {
+    assert.equal(
+      validateHostedSchemaSql("SELECT * FROM orders LIMIT 10", "ds_abc123").valid,
+      true
+    );
+    assert.equal(
+      validateHostedSchemaSql('SELECT * FROM "ds_abc123"."orders"', "ds_abc123").valid,
+      true
+    );
+  });
+
+  it("blocks cross-schema access to public, system catalogs, and other ds_* schemas", () => {
+    assert.equal(
+      validateHostedSchemaSql("SELECT * FROM public.connections", "ds_abc123").valid,
+      false
+    );
+    assert.equal(
+      validateHostedSchemaSql("SELECT * FROM information_schema.tables", "ds_abc123").valid,
+      false
+    );
+    assert.equal(
+      validateHostedSchemaSql("SELECT * FROM ds_other999.orders", "ds_abc123").valid,
+      false
+    );
+  });
+});
+
+describe("Custom stage-based RBAC helpers", () => {
+  it("provides Member, Manager, and Admin defaults with sidebar feature keys", () => {
+    const names = DEFAULT_RBAC_STAGES.map((s) => s.name);
+    assert.deepEqual(names, ["Member", "Manager", "Admin"]);
+    assert.equal(mapStageNameToLegacyRole("Admin"), "admin");
+    assert.equal(mapStageNameToLegacyRole("Manager"), "developer");
+    assert.equal(mapStageNameToLegacyRole("Member"), "analyst");
+    assert.equal(mapStageNameToLegacyRole("Guest Observer"), "viewer");
+  });
+
+  it("picks the first permitted route for a joined user stage", () => {
+    assert.equal(
+      getFirstAllowedRoute("conn-1", ["tables", "chat"]),
+      "/dashboard/tables/conn-1"
+    );
+    assert.equal(getFirstAllowedRoute("conn-1", ["dashboard", "tables"]), "/dashboard");
+    assert.equal(
+      getFirstAllowedRoute("conn-1", ["lineage"]),
+      "/dashboard/lineage/conn-1"
+    );
   });
 });

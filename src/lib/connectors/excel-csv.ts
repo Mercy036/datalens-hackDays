@@ -560,3 +560,178 @@ export async function parseSpreadsheetFile(
 
   throw new Error("Unsupported spreadsheet format. Please upload an .xlsx, .csv, or .tsv file.");
 }
+
+// ---------------------------------------------------------------------------
+// Primary Key & Cross-Sheet Foreign Key Inference for CSV / Excel Workbooks
+// ---------------------------------------------------------------------------
+
+export interface InferredSheetRelation {
+  sourceTable: string;
+  sourceColumn: string;
+  targetTable: string;
+  targetColumn: string;
+  relationType: "one_to_one" | "one_to_many";
+}
+
+export interface InferredSpreadsheetSchema {
+  primaryKeys: Record<string, string | null>;
+  relationships: InferredSheetRelation[];
+}
+
+function singularizeTableName(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith("ies") && lower.length > 4) return `${lower.slice(0, -3)}y`;
+  if (lower.endsWith("ses") && lower.length > 4) return lower.slice(0, -2);
+  if (lower.endsWith("s") && !lower.endsWith("ss") && lower.length > 2) return lower.slice(0, -1);
+  return lower;
+}
+
+function isColumnUniqueNonEmpty(rows: string[][], colIdx: number): boolean {
+  if (rows.length === 0) return false;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const val = (row[colIdx] ?? "").trim();
+    if (!val || /^(null|na|n\/a|none)$/i.test(val)) return false;
+    if (seen.has(val)) return false;
+    seen.add(val);
+  }
+  return true;
+}
+
+/**
+ * Infers Primary Keys and Foreign Key relationships across one or more
+ * parsed CSV / Excel sheets so Lineage, Playground, AI Docs, Quality, and
+ * Dashboard JOINs work out-of-the-box for spreadsheets.
+ */
+export function inferSpreadsheetSchema(sheets: ParsedSheet[]): InferredSpreadsheetSchema {
+  const primaryKeys: Record<string, string | null> = {};
+
+  for (const sheet of sheets) {
+    const sing = singularizeTableName(sheet.tableName);
+    const full = sheet.tableName.toLowerCase();
+    const candidates = sheet.columns
+      .map((col, idx) => ({ col, idx }))
+      .filter(({ col }) => {
+        const n = col.name.toLowerCase();
+        return (
+          n === "id" ||
+          n === `${sing}_id` ||
+          n === `${full}_id` ||
+          n === `${sing}_no` ||
+          n === `${full}_no` ||
+          n === `${sing}_code` ||
+          n === `${full}_code` ||
+          n === `${sing}_key` ||
+          n.endsWith("_id")
+        );
+      });
+
+    // Prefer exact id / <table>_id first, fall back to unique *_id / *_no
+    candidates.sort((a, b) => {
+      const rank = (name: string) => {
+        const n = name.toLowerCase();
+        if (n === "id") return 0;
+        if (n === `${sing}_id` || n === `${full}_id`) return 1;
+        if (n === `${sing}_no` || n === `${full}_no`) return 2;
+        if (n === `${sing}_code` || n === `${full}_code`) return 3;
+        return 4;
+      };
+      return rank(a.col.name) - rank(b.col.name);
+    });
+
+    let chosenPk: string | null = null;
+    for (const c of candidates) {
+      if (sheet.rows.length === 0 || isColumnUniqueNonEmpty(sheet.rows, c.idx)) {
+        chosenPk = c.col.name;
+        break;
+      }
+    }
+    primaryKeys[sheet.tableName] = chosenPk;
+  }
+
+  const relationships: InferredSheetRelation[] = [];
+  const seenRels = new Set<string>();
+
+  for (const src of sheets) {
+    const srcPk = primaryKeys[src.tableName];
+    for (let colIdx = 0; colIdx < src.columns.length; colIdx++) {
+      const col = src.columns[colIdx];
+      const colLower = col.name.toLowerCase();
+      if (col.name === srcPk) continue;
+      if (!/(_id|_no|_code|_key)$/i.test(colLower)) continue;
+
+      for (const tgt of sheets) {
+        if (tgt.tableName === src.tableName) continue;
+        const tgtPk = primaryKeys[tgt.tableName];
+        if (!tgtPk) continue;
+
+        const tgtSing = singularizeTableName(tgt.tableName);
+        const tgtFull = tgt.tableName.toLowerCase();
+        const tgtPkLower = tgtPk.toLowerCase();
+
+        const matchesExactPk = tgtPkLower !== "id" && colLower === tgtPkLower;
+        const matchesNamedId =
+          colLower === `${tgtSing}_id` ||
+          colLower === `${tgtFull}_id` ||
+          colLower === `${tgtSing}_no` ||
+          colLower === `${tgtFull}_no` ||
+          colLower === `${tgtSing}_code` ||
+          colLower === `${tgtFull}_code`;
+
+        if (!matchesExactPk && !matchesNamedId) continue;
+
+        const key = `${src.tableName}.${col.name}->${tgt.tableName}.${tgtPk}`;
+        if (seenRels.has(key)) continue;
+        seenRels.add(key);
+
+        const isUniqueInSrc = isColumnUniqueNonEmpty(src.rows, colIdx);
+        relationships.push({
+          sourceTable: src.tableName,
+          sourceColumn: col.name,
+          targetTable: tgt.tableName,
+          targetColumn: tgtPk,
+          relationType: isUniqueInSrc ? "one_to_one" : "one_to_many",
+        });
+      }
+    }
+  }
+
+  return { primaryKeys, relationships };
+}
+
+export function buildQualifiedCreateTableDdl(
+  sheet: ParsedSheet,
+  schemaName: string | null,
+  dialect: "postgres" | "mysql",
+  primaryKeyCol?: string | null
+): string {
+  const q = (id: string) =>
+    dialect === "mysql" ? `\`${id.replace(/`/g, "``")}\`` : `"${id.replace(/"/g, '""')}"`;
+  const target = schemaName ? `${q(schemaName)}.${q(sheet.tableName)}` : q(sheet.tableName);
+  const mapType = (t: InferredSqlType): string => {
+    if (dialect === "mysql") {
+      switch (t) {
+        case "INTEGER": return "INT";
+        case "NUMERIC": return "DECIMAL(18,4)";
+        case "BOOLEAN": return "TINYINT(1)";
+        case "TIMESTAMP": return "DATETIME";
+        default: return "TEXT";
+      }
+    }
+    switch (t) {
+      case "INTEGER": return "INTEGER";
+      case "NUMERIC": return "NUMERIC";
+      case "BOOLEAN": return "BOOLEAN";
+      case "TIMESTAMP": return "TIMESTAMP";
+      default: return "TEXT";
+    }
+  };
+
+  const colDefs = sheet.columns.map((c) => {
+    const isPk = Boolean(primaryKeyCol && c.name === primaryKeyCol);
+    const nullClause = isPk ? " PRIMARY KEY" : c.nullable ? "" : " NOT NULL";
+    return `  ${q(c.name)} ${mapType(c.sqlType)}${nullClause}`;
+  });
+
+  return `CREATE TABLE IF NOT EXISTS ${target} (\n${colDefs.join(",\n")}\n);`;
+}
