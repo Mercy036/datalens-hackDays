@@ -4,7 +4,11 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db";
 import { qualityFindings, schemaKnowledge } from "../db/schema";
-import { resolveAuthorizedConnection } from "@/src/lib/security/connections";
+import {
+  DEMO_CONNECTION_ID,
+  getCurrentSessionUserId,
+  resolveAuthorizedConnection,
+} from "@/src/lib/security/connections";
 import { getPrimaryGeminiModel } from "@/src/lib/intelligence/ai";
 import { generateDictionaryForConnection } from "@/src/lib/intelligence/dictionary";
 import { loadStoredSnapshot } from "@/src/lib/intelligence/persistence";
@@ -179,7 +183,12 @@ Rules:
 
 export async function askAiAction(userQuestion: string, connectionId: string, userId?: string) {
   try {
-    const resolved = await resolveAuthorizedConnection(connectionId, userId ?? null);
+    const isDemo = connectionId === DEMO_CONNECTION_ID || connectionId === "demo-mode";
+    const sessionUserId = await getCurrentSessionUserId();
+    if (!isDemo && (!sessionUserId || (userId && userId !== sessionUserId))) {
+      return { success: false, error: "Unauthorized or connection not found." };
+    }
+    const resolved = await resolveAuthorizedConnection(connectionId, isDemo ? null : sessionUserId);
     if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
     }

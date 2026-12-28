@@ -3,6 +3,8 @@
 import { db } from "../db";
 import { savedQueries } from "../db/schema";
 import { eq, and, desc } from "drizzle-orm";
+import { getCurrentSessionUserId } from "@/src/lib/security/connections";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 
 export type SavedQuery = {
   id: string;
@@ -40,17 +42,26 @@ function toSavedQuery(row: typeof savedQueries.$inferSelect): SavedQuery {
   };
 }
 
+async function verifySavedQueryUser(userId: string): Promise<string | null> {
+  const sessionUserId = await getCurrentSessionUserId();
+  if (!sessionUserId || (userId && sessionUserId !== userId)) return null;
+  return sessionUserId;
+}
+
 export async function listSavedQueries(userId: string, connectionId: string) {
   try {
+    const authUserId = await verifySavedQueryUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized.", data: [] as SavedQuery[] };
+
     const rows = await db
       .select()
       .from(savedQueries)
-      .where(and(eq(savedQueries.userId, userId), eq(savedQueries.connectionId, connectionId)))
+      .where(and(eq(savedQueries.userId, authUserId), eq(savedQueries.connectionId, connectionId)))
       .orderBy(desc(savedQueries.isFavorite), desc(savedQueries.updatedAt));
 
     return { success: true, data: rows.map(toSavedQuery) };
   } catch (error: any) {
-    return { success: false, error: error.message, data: [] as SavedQuery[] };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to load saved queries."), data: [] as SavedQuery[] };
   }
 }
 
@@ -66,10 +77,13 @@ export async function saveQuery(
   }
 ) {
   try {
+    const authUserId = await verifySavedQueryUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const [row] = await db
       .insert(savedQueries)
       .values({
-        userId,
+        userId: authUserId,
         connectionId: input.connectionId,
         title: input.title,
         sql: input.sql,
@@ -82,7 +96,7 @@ export async function saveQuery(
 
     return { success: true, data: toSavedQuery(row) };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to save query.") };
   }
 }
 
@@ -92,6 +106,9 @@ export async function updateSavedQuery(
   updates: { title?: string; tags?: string[]; isFavorite?: boolean; sql?: string }
 ) {
   try {
+    const authUserId = await verifySavedQueryUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     const [row] = await db
       .update(savedQueries)
       .set({
@@ -101,23 +118,26 @@ export async function updateSavedQuery(
         ...(updates.isFavorite !== undefined && { isFavorite: updates.isFavorite }),
         updatedAt: new Date(),
       })
-      .where(and(eq(savedQueries.id, id), eq(savedQueries.userId, userId)))
+      .where(and(eq(savedQueries.id, id), eq(savedQueries.userId, authUserId)))
       .returning();
 
     if (!row) return { success: false, error: "Query not found." };
     return { success: true, data: toSavedQuery(row) };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to update query.") };
   }
 }
 
 export async function deleteSavedQuery(userId: string, id: string) {
   try {
+    const authUserId = await verifySavedQueryUser(userId);
+    if (!authUserId) return { success: false, error: "Unauthorized." };
+
     await db
       .delete(savedQueries)
-      .where(and(eq(savedQueries.id, id), eq(savedQueries.userId, userId)));
+      .where(and(eq(savedQueries.id, id), eq(savedQueries.userId, authUserId)));
     return { success: true };
   } catch (error: any) {
-    return { success: false, error: error.message };
+    return { success: false, error: redactSecretsFromText(error?.message || "Failed to delete query.") };
   }
 }

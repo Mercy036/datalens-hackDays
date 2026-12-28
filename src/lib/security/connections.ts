@@ -111,7 +111,11 @@ export async function resolveAuthorizedConnection(
     };
   }
 
-  const userId = explicitUserId ?? (await getCurrentSessionUserId());
+  const sessionUserId = await getCurrentSessionUserId();
+  if (sessionUserId && explicitUserId && sessionUserId !== explicitUserId) {
+    return null;
+  }
+  const userId = sessionUserId ?? explicitUserId ?? null;
   if (!userId) return null;
 
   const [conn] = await db

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/src/db";
 import { bridgeSessions } from "@/src/db/schema";
 import { getCurrentSessionUserId } from "@/src/lib/security/connections";
+import { redactSecretsFromText } from "@/src/lib/intelligence/privacy-guard";
 
 function hashToken(token: string): string {
   return crypto.createHash("sha256").update(token.trim()).digest("hex");
@@ -47,7 +48,7 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not create bridge session." },
+      { error: redactSecretsFromText(err instanceof Error ? err.message : "Could not create bridge session.") },
       { status: 500 }
     );
   }
@@ -90,7 +91,7 @@ export async function GET(req: Request) {
     });
   } catch (err: unknown) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Status check failed." },
+      { error: redactSecretsFromText(err instanceof Error ? err.message : "Status check failed.") },
       { status: 500 }
     );
   }
