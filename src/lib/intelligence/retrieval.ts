@@ -9,10 +9,12 @@ import {
 } from "@/src/db/schema";
 import { loadStoredSnapshot } from "./persistence";
 import { assertNoRowLevelData } from "./ai";
-import { redactSecretsFromText } from "./privacy-guard";
+import { formatSafeDatabaseError, redactSecretsFromText } from "./privacy-guard";
 import {
   buildKnowledgeDocuments,
+  chunkArray,
   computeBm25Scores,
+  deduplicateKnowledgeDocuments,
   expandRelatedTables,
   reciprocalRankFusion,
   type KnowledgeDocument,
@@ -22,6 +24,7 @@ import { tableKey } from "./types";
 
 const EMBEDDING_DIMENSIONS = 1024;
 const EMBEDDING_MODEL = "mixedbread-ai/mxbai-embed-large-v1";
+export const KNOWLEDGE_INSERT_CHUNK_SIZE = 10;
 
 function getMixedbreadClient(): Mixedbread {
   const apiKey = process.env.MIXEDBREAD_API_KEY;
@@ -31,7 +34,7 @@ function getMixedbreadClient(): Mixedbread {
   return new Mixedbread({ apiKey });
 }
 
-function toPgVectorLiteral(vec: number[]): string {
+function assertValidEmbeddingVector(vec: number[]): void {
   if (!Array.isArray(vec) || vec.length !== EMBEDDING_DIMENSIONS) {
     throw new Error(
       `Expected ${EMBEDDING_DIMENSIONS}-dim embedding vector, got ${vec?.length ?? 0}.`
@@ -42,6 +45,10 @@ function toPgVectorLiteral(vec: number[]): string {
       throw new Error("Embedding vector contains non-finite value.");
     }
   }
+}
+
+function toPgVectorLiteral(vec: number[]): string {
+  assertValidEmbeddingVector(vec);
   return `[${vec.join(",")}]`;
 }
 
@@ -112,8 +119,13 @@ export async function indexKnowledgeForConnection(connectionId: string) {
   }
 
   const aux = await loadConnectionAuxiliaryData(connectionId);
-  const docs = buildKnowledgeDocuments(snapshot, aux.findings, aux.glossary);
+  const docs = deduplicateKnowledgeDocuments(
+    buildKnowledgeDocuments(snapshot, aux.findings, aux.glossary)
+  );
   const vectors = await embedBatch(docs.map((d) => d.content));
+  for (const vec of vectors) {
+    assertValidEmbeddingVector(vec);
+  }
   const now = new Date();
 
   // Remove stale vectors for this connection so dropped tables/columns never linger
@@ -121,24 +133,37 @@ export async function indexKnowledgeForConnection(connectionId: string) {
     .delete(knowledgeEmbeddings)
     .where(eq(knowledgeEmbeddings.connectionId, connectionId));
 
-  // Insert in chunks cleanly using Drizzle parameterized queries
-  const chunkSize = 50;
-  for (let i = 0; i < docs.length; i += chunkSize) {
-    const slice = docs.slice(i, i + chunkSize);
-    await db.insert(knowledgeEmbeddings).values(
-      slice.map((d, offset) => ({
-        connectionId,
-        docId: d.id,
-        level: d.level,
-        schemaName: d.schemaName ?? null,
-        tableName: d.tableName ?? null,
-        columnName: d.columnName ?? null,
-        provenance: d.provenance,
-        content: d.content,
-        embedding: vectors[i + offset],
-        updatedAt: now,
-      }))
-    );
+  // Upsert in small chunks so Neon HTTP requests stay compact and concurrent runs stay idempotent
+  const entries = docs.map((d, idx) => ({
+    connectionId,
+    docId: d.id,
+    level: d.level,
+    schemaName: d.schemaName ?? null,
+    tableName: d.tableName ?? null,
+    columnName: d.columnName ?? null,
+    provenance: d.provenance,
+    content: d.content,
+    embedding: vectors[idx],
+    updatedAt: now,
+  }));
+
+  for (const chunk of chunkArray(entries, KNOWLEDGE_INSERT_CHUNK_SIZE)) {
+    await db
+      .insert(knowledgeEmbeddings)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [knowledgeEmbeddings.connectionId, knowledgeEmbeddings.docId],
+        set: {
+          level: sql`excluded.level`,
+          schemaName: sql`excluded.schema_name`,
+          tableName: sql`excluded.table_name`,
+          columnName: sql`excluded.column_name`,
+          provenance: sql`excluded.provenance`,
+          content: sql`excluded.content`,
+          embedding: sql`excluded.embedding`,
+          updatedAt: now,
+        },
+      });
   }
 
   // Record embedding marker on schema_knowledge rows for UI status compatibility
@@ -171,14 +196,19 @@ export async function reindexTableKnowledge(
     const snapshot = await loadStoredSnapshot(connectionId);
     if (!snapshot) return;
     const allDocs = buildKnowledgeDocuments(snapshot);
-    const affectedDocs = allDocs.filter(
-      (d) =>
-        (d.schemaName === schemaName && d.tableName === tableName) ||
-        d.id === `table:${tableKey(schemaName, tableName)}`
+    const affectedDocs = deduplicateKnowledgeDocuments(
+      allDocs.filter(
+        (d) =>
+          (d.schemaName === schemaName && d.tableName === tableName) ||
+          d.id === `table:${tableKey(schemaName, tableName)}`
+      )
     );
     if (affectedDocs.length === 0) return;
 
     const vectors = await embedBatch(affectedDocs.map((d) => d.content));
+    for (const vec of vectors) {
+      assertValidEmbeddingVector(vec);
+    }
     const docIds = affectedDocs.map((d) => d.id);
     const now = new Date();
 
@@ -191,22 +221,42 @@ export async function reindexTableKnowledge(
         )
       );
 
-    await db.insert(knowledgeEmbeddings).values(
-      affectedDocs.map((d, idx) => ({
-        connectionId,
-        docId: d.id,
-        level: d.level,
-        schemaName: d.schemaName ?? null,
-        tableName: d.tableName ?? null,
-        columnName: d.columnName ?? null,
-        provenance: d.provenance,
-        content: d.content,
-        embedding: vectors[idx],
-        updatedAt: now,
-      }))
-    );
+    const entries = affectedDocs.map((d, idx) => ({
+      connectionId,
+      docId: d.id,
+      level: d.level,
+      schemaName: d.schemaName ?? null,
+      tableName: d.tableName ?? null,
+      columnName: d.columnName ?? null,
+      provenance: d.provenance,
+      content: d.content,
+      embedding: vectors[idx],
+      updatedAt: now,
+    }));
+
+    for (const chunk of chunkArray(entries, KNOWLEDGE_INSERT_CHUNK_SIZE)) {
+      await db
+        .insert(knowledgeEmbeddings)
+        .values(chunk)
+        .onConflictDoUpdate({
+          target: [knowledgeEmbeddings.connectionId, knowledgeEmbeddings.docId],
+          set: {
+            level: sql`excluded.level`,
+            schemaName: sql`excluded.schema_name`,
+            tableName: sql`excluded.table_name`,
+            columnName: sql`excluded.column_name`,
+            provenance: sql`excluded.provenance`,
+            content: sql`excluded.content`,
+            embedding: sql`excluded.embedding`,
+            updatedAt: now,
+          },
+        });
+    }
   } catch (err) {
-    console.warn("[Hybrid RAG / pgvector] Incremental table re-index skipped:", err);
+    console.warn(
+      "[Hybrid RAG / pgvector] Incremental table re-index skipped:",
+      formatSafeDatabaseError(err)
+    );
   }
 }
 

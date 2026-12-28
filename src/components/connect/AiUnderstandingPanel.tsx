@@ -1405,7 +1405,7 @@ export function AiUnderstandingPanel({
                 ) : (
                   <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                 )}
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="font-semibold">{s.step}:</span>{" "}
                   <span className="text-muted-foreground">{s.detail}</span>
                 </div>

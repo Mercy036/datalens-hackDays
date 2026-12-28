@@ -10,6 +10,7 @@ import {
   indexKnowledgeForConnection,
   retrieveDatabaseContext,
 } from "@/src/lib/intelligence/retrieval";
+import { formatSafeDatabaseError } from "@/src/lib/intelligence/privacy-guard";
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY! });
 
@@ -60,8 +61,8 @@ export async function embedDocumentationData(connectionId: string) {
       message: `Indexed ${result.indexedCount} metadata-only knowledge documents across all levels.`,
     };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error("Documentation embedding failed:", error);
+    const message = formatSafeDatabaseError(error);
+    console.error("Documentation embedding failed:", message);
     return { success: false, error: message };
   }
 }
