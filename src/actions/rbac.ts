@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/src/db";
-import { auditLogs, connectionRoles, connections, user, workspaceMembers } from "@/src/db/schema";
+import { auditLogs, connectionDepartments, connectionRoles, connections, user, workspaceMembers } from "@/src/db/schema";
 import {
   getCurrentSessionUserId,
   resolveAuthorizedConnection,
@@ -12,6 +12,7 @@ import {
 import { decryptCredential, encryptCredential } from "@/src/lib/security/credentials";
 import {
   ALL_SIDEBAR_FEATURE_KEYS,
+  DEFAULT_RBAC_DEPARTMENTS,
   getFirstAllowedRoute,
   mapStageNameToLegacyRole,
   type SidebarFeatureKey,
@@ -108,7 +109,12 @@ export async function applyRbacSetupForConnection(
 
     const preservedByEmail = new Map<
       string,
-      { userId: string | null; joinedAt: Date | null; invitedBy: string | null }
+      {
+        userId: string | null;
+        joinedAt: Date | null;
+        invitedBy: string | null;
+        department: string | null;
+      }
     >();
     for (const row of existingMemberRows) {
       const key = row.email.trim().toLowerCase();
@@ -117,6 +123,7 @@ export async function applyRbacSetupForConnection(
           userId: row.userId ?? null,
           joinedAt: row.joinedAt ?? null,
           invitedBy: row.invitedBy ?? null,
+          department: row.department ?? null,
         });
       }
     }
@@ -158,6 +165,7 @@ export async function applyRbacSetupForConnection(
           roleId,
           roleName: stageName,
           userId: prior?.userId ?? null,
+          department: prior?.department ?? null,
           joinedAt: prior?.joinedAt ?? null,
           invitedBy: prior?.invitedBy ?? ownerUserId,
         });
@@ -183,6 +191,7 @@ export async function applyRbacSetupForConnection(
         role: fallbackStage ? mapStageNameToLegacyRole(fallbackStage.name) : prevRow.role,
         roleId: fallbackStage?.id ?? null,
         roleName: fallbackStage?.name ?? prevRow.roleName,
+        department: prevRow.department ?? null,
         userId: prevRow.userId,
         joinedAt: prevRow.joinedAt,
         invitedBy: prevRow.invitedBy ?? ownerUserId,
@@ -377,6 +386,14 @@ export type ConnectionRoleDTO = {
   sortOrder: number;
 };
 
+export type ConnectionDepartmentDTO = {
+  id: string;
+  name: string;
+  description: string | null;
+  allowedFeatures: SidebarFeatureKey[] | null;
+  sortOrder: number;
+};
+
 export async function getRbacConfigAction(connectionId: string): Promise<{
   success: boolean;
   data?: {
@@ -385,12 +402,14 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
     joinSecret: string | null;
     owner: { id: string; name: string; email: string } | null;
     stages: ConnectionRoleDTO[];
+    departments: ConnectionDepartmentDTO[];
     members: Array<{
       id: string;
       email: string;
       name: string | null;
       roleId: string | null;
       roleName: string;
+      department: string | null;
       joined: boolean;
       createdAt: string;
     }>;
@@ -420,7 +439,7 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
       .where(eq(user.id, conn.userId))
       .limit(1);
 
-    const [roleRows, memberRows, joinedUsers] = await Promise.all([
+    const [roleRows, memberRows, joinedUsers, initialDeptRows] = await Promise.all([
       db
         .select()
         .from(connectionRoles)
@@ -432,7 +451,32 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
         .where(eq(workspaceMembers.connectionId, resolved.id))
         .orderBy(asc(workspaceMembers.createdAt)),
       db.select({ id: user.id, name: user.name, email: user.email }).from(user),
+      db
+        .select()
+        .from(connectionDepartments)
+        .where(eq(connectionDepartments.connectionId, resolved.id))
+        .orderBy(asc(connectionDepartments.sortOrder), asc(connectionDepartments.createdAt)),
     ]);
+
+    let deptRows = initialDeptRows;
+    if (deptRows.length === 0) {
+      for (let i = 0; i < DEFAULT_RBAC_DEPARTMENTS.length; i++) {
+        const tmpl = DEFAULT_RBAC_DEPARTMENTS[i];
+        await db.insert(connectionDepartments).values({
+          id: crypto.randomUUID(),
+          connectionId: resolved.id,
+          name: tmpl.name,
+          description: tmpl.description,
+          allowedFeatures: null,
+          sortOrder: i,
+        });
+      }
+      deptRows = await db
+        .select()
+        .from(connectionDepartments)
+        .where(eq(connectionDepartments.connectionId, resolved.id))
+        .orderBy(asc(connectionDepartments.sortOrder), asc(connectionDepartments.createdAt));
+    }
 
     const userById = new Map(joinedUsers.map((u) => [u.id, u]));
     const userByEmail = new Map(joinedUsers.map((u) => [u.email.toLowerCase(), u]));
@@ -461,6 +505,15 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
           allowedFeatures: sanitizeFeatures(Array.isArray(r.allowedFeatures) ? r.allowedFeatures : []),
           sortOrder: r.sortOrder,
         })),
+        departments: deptRows.map((d) => ({
+          id: d.id,
+          name: d.name,
+          description: d.description ?? null,
+          allowedFeatures: Array.isArray(d.allowedFeatures)
+            ? sanitizeFeatures(d.allowedFeatures)
+            : null,
+          sortOrder: d.sortOrder,
+        })),
         members: memberRows.map((m) => {
           const matchedUser =
             (m.userId ? userById.get(m.userId) : undefined) ??
@@ -471,6 +524,7 @@ export async function getRbacConfigAction(connectionId: string): Promise<{
             name: matchedUser?.name ?? null,
             roleId: m.roleId ?? null,
             roleName: m.roleName || m.role,
+            department: m.department ?? null,
             joined: Boolean(m.userId),
             createdAt: m.createdAt.toISOString(),
           };
@@ -622,6 +676,246 @@ export async function removeRbacMemberAction(
       await invalidateConnectionCache(removed.userId, resolved.id);
     }
     revalidatePath(`/dashboard/team/${resolved.id}`);
+    return { success: true };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Assigns (or clears) a team member's department via Department RBAC drag-and-drop.
+ */
+export async function assignMemberDepartmentAction(
+  connectionId: string,
+  memberId: string,
+  departmentName: string | null
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner || !resolved.userId) {
+      return { success: false, error: "Only the connection owner can assign departments." };
+    }
+    await ensureRbacSchema();
+
+    const cleanDept = departmentName?.trim() ? departmentName.trim() : null;
+    const [updated] = await db
+      .update(workspaceMembers)
+      .set({
+        department: cleanDept,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(workspaceMembers.id, memberId),
+          eq(workspaceMembers.connectionId, resolved.id)
+        )
+      )
+      .returning();
+
+    if (!updated) {
+      return { success: false, error: "Team member not found." };
+    }
+
+    if (updated.userId) {
+      await invalidateConnectionCache(updated.userId, resolved.id);
+    }
+
+    await db
+      .insert(auditLogs)
+      .values({
+        userId: resolved.userId,
+        connectionId: resolved.id,
+        action: "member_department_assigned",
+        status: "success",
+        details: { email: updated.email, department: cleanDept },
+      })
+      .catch(() => {});
+
+    revalidatePath(`/dashboard/team/${resolved.id}`);
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function createDepartmentAction(
+  connectionId: string,
+  name: string,
+  description?: string
+): Promise<{ success: boolean; department?: ConnectionDepartmentDTO; error?: string }> {
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can create departments." };
+    }
+    await ensureRbacSchema();
+
+    const cleanName = name.trim();
+    if (!cleanName) {
+      return { success: false, error: "Enter a department name." };
+    }
+
+    const existing = await db
+      .select()
+      .from(connectionDepartments)
+      .where(
+        and(
+          eq(connectionDepartments.connectionId, resolved.id),
+          sql`LOWER(${connectionDepartments.name}) = ${cleanName.toLowerCase()}`
+        )
+      )
+      .limit(1);
+
+    if (existing.length > 0) {
+      return { success: false, error: `Department "${cleanName}" already exists.` };
+    }
+
+    const allDepts = await db
+      .select({ id: connectionDepartments.id })
+      .from(connectionDepartments)
+      .where(eq(connectionDepartments.connectionId, resolved.id));
+
+    const [created] = await db
+      .insert(connectionDepartments)
+      .values({
+        id: crypto.randomUUID(),
+        connectionId: resolved.id,
+        name: cleanName,
+        description: description?.trim() || `Team workspace access for ${cleanName}`,
+        allowedFeatures: null,
+        sortOrder: allDepts.length,
+      })
+      .returning();
+
+    revalidatePath(`/dashboard/team/${resolved.id}`);
+    return {
+      success: true,
+      department: {
+        id: created.id,
+        name: created.name,
+        description: created.description ?? null,
+        allowedFeatures: null,
+        sortOrder: created.sortOrder,
+      },
+    };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function deleteDepartmentAction(
+  connectionId: string,
+  departmentId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can remove departments." };
+    }
+    await ensureRbacSchema();
+
+    const [deleted] = await db
+      .delete(connectionDepartments)
+      .where(
+        and(
+          eq(connectionDepartments.id, departmentId),
+          eq(connectionDepartments.connectionId, resolved.id)
+        )
+      )
+      .returning();
+
+    if (deleted) {
+      const affected = await db
+        .update(workspaceMembers)
+        .set({ department: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(workspaceMembers.connectionId, resolved.id),
+            sql`LOWER(${workspaceMembers.department}) = ${deleted.name.toLowerCase()}`
+          )
+        )
+        .returning({ userId: workspaceMembers.userId });
+
+      for (const m of affected) {
+        if (m.userId) {
+          await invalidateConnectionCache(m.userId, resolved.id);
+        }
+      }
+    }
+
+    revalidatePath(`/dashboard/team/${resolved.id}`);
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function updateDepartmentPermissionsAction(
+  connectionId: string,
+  departmentId: string,
+  allowedFeatures: SidebarFeatureKey[] | null
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner || !resolved.userId) {
+      return { success: false, error: "Only the connection owner can update department permissions." };
+    }
+    await ensureRbacSchema();
+
+    const nextFeatures = allowedFeatures === null ? null : sanitizeFeatures(allowedFeatures);
+    const [updated] = await db
+      .update(connectionDepartments)
+      .set({
+        allowedFeatures: nextFeatures,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(connectionDepartments.id, departmentId),
+          eq(connectionDepartments.connectionId, resolved.id)
+        )
+      )
+      .returning();
+
+    if (!updated) {
+      return { success: false, error: "Department not found." };
+    }
+
+    const deptMembers = await db
+      .select({ userId: workspaceMembers.userId })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.connectionId, resolved.id),
+          sql`LOWER(${workspaceMembers.department}) = ${updated.name.toLowerCase()}`
+        )
+      );
+
+    for (const m of deptMembers) {
+      if (m.userId) {
+        await invalidateConnectionCache(m.userId, resolved.id);
+      }
+    }
+
+    await db
+      .insert(auditLogs)
+      .values({
+        userId: resolved.userId,
+        connectionId: resolved.id,
+        action: "department_rbac_updated",
+        status: "success",
+        details: {
+          department: updated.name,
+          customMode: nextFeatures !== null,
+          featureCount: nextFeatures?.length ?? null,
+        },
+      })
+      .catch(() => {});
+
+    revalidatePath(`/dashboard/team/${resolved.id}`);
+    revalidatePath("/dashboard");
     return { success: true };
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err.message : String(err) };

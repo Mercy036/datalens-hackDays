@@ -186,5 +186,17 @@ describe("Phase 3: Workspace RBAC, Owner-Only Deletion & Isolation", () => {
       (await deleteConnectionWithConfirmAction("conn-a", "delete my connection")).success,
       false
     );
+
+    const {
+      assignMemberDepartmentAction,
+      createDepartmentAction,
+      deleteDepartmentAction,
+      updateDepartmentPermissionsAction,
+    } = await import("../../../actions/rbac");
+    assert.equal((await assignMemberDepartmentAction("conn-a", "m1", "Finance")).success, false);
+    assert.equal((await assignMemberDepartmentAction("demo-neon-db", "m1", "Legal")).success, false);
+    assert.equal((await createDepartmentAction("conn-a", "Procurement")).success, false);
+    assert.equal((await deleteDepartmentAction("conn-a", "d1")).success, false);
+    assert.equal((await updateDepartmentPermissionsAction("conn-a", "d1", ["dashboard"])).success, false);
   });
 });

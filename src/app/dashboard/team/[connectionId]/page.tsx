@@ -8,15 +8,20 @@ import {
   toggleDocCommentResolvedAction,
 } from "@/src/actions/enterprise";
 import {
+  assignMemberDepartmentAction,
   assignMemberToStageAction,
+  createDepartmentAction,
+  deleteDepartmentAction,
   getRbacConfigAction,
   regenerateJoinSecretAction,
   removeRbacMemberAction,
   saveRbacStagesAction,
+  updateDepartmentPermissionsAction,
   type ConnectionRoleDTO,
   type RbacStageInput,
 } from "@/src/actions/rbac";
 import { DEFAULT_RBAC_STAGES } from "@/src/lib/security/rbac";
+import { DepartmentRbacBoard } from "@/src/components/dashboard/DepartmentRbacBoard";
 import { RbacStageBuilder } from "@/src/components/dashboard/RbacStageBuilder";
 import { authClient } from "@/src/components/landing/auth";
 import { Button } from "@/src/components/ui/button";
@@ -26,6 +31,7 @@ import { cn } from "@/src/lib/utils";
 import { toast } from "sonner";
 import {
   Activity,
+  Building2,
   Check,
   ChevronDown,
   Copy,
@@ -46,7 +52,7 @@ import {
   Users,
 } from "lucide-react";
 
-type TeamTab = "all_members" | "rbac" | "comments" | "audit";
+type TeamTab = "all_members" | "departments" | "rbac" | "comments" | "audit";
 
 function getInitials(name?: string | null, email?: string | null): string {
   const src = (name || email || "U").trim();
@@ -205,7 +211,7 @@ export default function TeamCollaborationPage({
       if (!hasInitializedTab.current) {
         hasInitializedTab.current = true;
         setTab(cfg.isOwner ? "all_members" : "comments");
-      } else if (!cfg.isOwner && (tab === "all_members" || tab === "rbac")) {
+      } else if (!cfg.isOwner && (tab === "all_members" || tab === "departments" || tab === "rbac")) {
         setTab("comments");
       }
 
@@ -321,6 +327,12 @@ export default function TeamCollaborationPage({
           label: "All Team Members",
           count: totalTeamCount,
           icon: Users,
+        },
+        {
+          id: "departments",
+          label: "Departments",
+          count: rbacConfig?.departments.length ?? 0,
+          icon: Building2,
         },
         {
           id: "rbac",
@@ -617,6 +629,12 @@ export default function TeamCollaborationPage({
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-primary/12 text-primary text-[10px] font-semibold">
                             {m.roleName}
                           </span>
+                          {m.department && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-secondary text-foreground/85 text-[10px] font-medium">
+                              <Building2 className="w-2.5 h-2.5 text-primary" />
+                              {m.department}
+                            </span>
+                          )}
                           <span
                             className={cn(
                               "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium",
@@ -682,6 +700,82 @@ export default function TeamCollaborationPage({
               )}
             </div>
           </div>
+        ) : tab === "departments" && isOwner ? (
+          <DepartmentRbacBoard
+            departments={rbacConfig?.departments ?? []}
+            members={rbacConfig?.members ?? []}
+            stages={rbacConfig?.stages ?? []}
+            owner={rbacConfig?.owner ?? null}
+            onAssignDepartment={async (memberId, departmentName) => {
+              setRbacConfig((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      members: prev.members.map((m) =>
+                        m.id === memberId ? { ...m, department: departmentName } : m
+                      ),
+                    }
+                  : prev
+              );
+              const res = await assignMemberDepartmentAction(decodedId, memberId, departmentName);
+              if (!res.success) {
+                toast.error(res.error || "Failed to update department.");
+                await load();
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              toast.success(
+                departmentName
+                  ? `Moved member to ${departmentName}.`
+                  : "Removed department assignment."
+              );
+              await load();
+            }}
+            onCreateDepartment={async (name) => {
+              const res = await createDepartmentAction(decodedId, name);
+              if (!res.success) {
+                toast.error(res.error || "Failed to add department.");
+                return false;
+              }
+              toast.success(`Created department "${name}".`);
+              await load();
+              return true;
+            }}
+            onDeleteDepartment={async (departmentId) => {
+              const res = await deleteDepartmentAction(decodedId, departmentId);
+              if (!res.success) {
+                toast.error(res.error || "Failed to remove department.");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              toast.success("Department removed.");
+              await load();
+            }}
+            onUpdateDepartmentPermissions={async (departmentId, allowedFeatures) => {
+              const res = await updateDepartmentPermissionsAction(
+                decodedId,
+                departmentId,
+                allowedFeatures
+              );
+              if (!res.success) {
+                toast.error(res.error || "Failed to update department permissions.");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              await load();
+            }}
+            onAssignStage={async (email, roleId) => {
+              const res = await assignMemberToStageAction(decodedId, email, roleId);
+              if (!res.success) {
+                toast.error(res.error || "Failed to update designation.");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              toast.success("Member designation updated.");
+              await load();
+            }}
+            onGoToAllMembers={() => setTab("all_members")}
+          />
         ) : tab === "rbac" && isOwner ? (
           <div className="rounded-2xl border border-border/70 bg-card/70 p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
