@@ -120,6 +120,7 @@ export function AiDashboardWorkspace({
 
   const [prompt, setPrompt] = useState("");
   const [filterValues, setFilterValues] = useState<FilterValueMap>({});
+  const [debouncedFilterValues, setDebouncedFilterValues] = useState<FilterValueMap>({});
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [sectionFilter, setSectionFilter] = useState<DashboardSection | "all">("all");
   const [refreshTick, setRefreshTick] = useState(0);
@@ -185,7 +186,28 @@ export function AiDashboardWorkspace({
   }, [loadDashboards]);
 
   const activeDashboard = dashboards.find((d) => d.id === activeId) ?? dashboards[0] ?? null;
-  const activeFiltersJson = useMemo(() => JSON.stringify(filterValues), [filterValues]);
+
+  // Debounce text filter typing (250ms) so queries don't spam per keystroke
+  const rawFiltersJson = useMemo(() => JSON.stringify(filterValues), [filterValues]);
+  useEffect(() => {
+    const isEmpty = Object.values(filterValues).every(
+      (fv) => !fv.from && !fv.to && !(fv.value && fv.value.trim())
+    );
+    if (isEmpty) {
+      setDebouncedFilterValues({});
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedFilterValues(filterValues);
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawFiltersJson]);
+
+  const activeFiltersJson = useMemo(
+    () => JSON.stringify(debouncedFilterValues),
+    [debouncedFilterValues]
+  );
 
   // Execute ALL widget queries in ONE batched server action call on ONE pooled DB connection
   useEffect(() => {
@@ -197,7 +219,12 @@ export function AiDashboardWorkspace({
 
     let cancelled = false;
     setBatchLoading(true);
-    executeDashboardWidgetsBatchAction(connectionId, activeDashboard.spec.widgets, filterValues)
+    executeDashboardWidgetsBatchAction(
+      connectionId,
+      activeDashboard.spec.widgets,
+      debouncedFilterValues,
+      { filterSpecs: activeDashboard.spec.filters }
+    )
       .then((res) => {
         if (cancelled) return;
         setWidgetResults(res.results ?? {});
@@ -710,7 +737,8 @@ export function AiDashboardWorkspace({
                       key={`${activeDashboard.id}-${widget.id}`}
                       connectionId={connectionId}
                       widget={widget}
-                      filterValues={filterValues}
+                      filterValues={debouncedFilterValues}
+                      filterSpecs={activeDashboard.spec.filters}
                       prefetched={widgetResults[widget.id]}
                       batchLoading={batchLoading}
                     />

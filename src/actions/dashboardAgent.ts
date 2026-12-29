@@ -32,6 +32,7 @@ import {
   DASHBOARD_GENERATOR_VERSION,
   DashboardSpecSchema,
   type ChartLocalStats,
+  type DashboardFilterSpec,
   type DashboardSpec,
   type DashboardWidgetSpec,
   type FilterValueMap,
@@ -351,7 +352,7 @@ export async function executeDashboardWidgetsBatchAction(
   connectionId: string,
   widgets: DashboardWidgetSpec[],
   filterValues: FilterValueMap = {},
-  options: { skipCache?: boolean; ttlSeconds?: number } = {}
+  options: { skipCache?: boolean; ttlSeconds?: number; filterSpecs?: DashboardFilterSpec[] } = {}
 ): Promise<{
   success: boolean;
   results: Record<string, WidgetExecutionResult>;
@@ -382,7 +383,13 @@ export async function executeDashboardWidgetsBatchAction(
     // Prepare, validate, and check per-(user, connection) local LRU cache before touching DB
     const preparedWithNulls = await Promise.all(
       widgets.map(async (widget) => {
-        const filtered = applyWidgetFilters(widget.sql, widget, filterValues, resolved.dialect);
+        const filtered = applyWidgetFilters(
+          widget.sql,
+          widget,
+          filterValues,
+          resolved.dialect,
+          options.filterSpecs
+        );
         const validation = validateReadOnlySql(filtered.sql, resolved.dialect);
         if (!validation.valid) {
           results[widget.id] = {
@@ -576,7 +583,8 @@ export async function executeDashboardWidgetsBatchAction(
 export async function executeWidgetQueryAction(
   connectionId: string,
   widget: DashboardWidgetSpec,
-  filterValues: FilterValueMap = {}
+  filterValues: FilterValueMap = {},
+  filterSpecs?: DashboardFilterSpec[]
 ): Promise<WidgetExecutionResult> {
   try {
     const resolved = await resolveAuthorizedConnection(connectionId);
@@ -591,7 +599,13 @@ export async function executeWidgetQueryAction(
       };
     }
 
-    const filtered = applyWidgetFilters(widget.sql, widget, filterValues, resolved.dialect);
+    const filtered = applyWidgetFilters(
+      widget.sql,
+      widget,
+      filterValues,
+      resolved.dialect,
+      filterSpecs
+    );
     const validation = validateReadOnlySql(filtered.sql, resolved.dialect);
     if (!validation.valid) {
       return { success: false, rows: [], error: `Blocked: ${validation.reason}` };

@@ -2,7 +2,7 @@ import { google } from "@ai-sdk/google";
 import { generateText, stepCountIs, tool, zodSchema } from "ai";
 import { z } from "zod";
 import { assertNoRowLevelData, getPrimaryGeminiModel } from "./ai";
-import { buildDeterministicStarterDashboard } from "./dashboard-stats";
+import { bindFiltersToWidgets, buildDeterministicStarterDashboard } from "./dashboard-stats";
 import {
   DASHBOARD_GENERATOR_VERSION,
   DashboardSectionSchema,
@@ -199,13 +199,33 @@ export async function generateDashboardWithAgent(
       execute: async (input) => {
         const lower = input.table.toLowerCase();
         const shortName = lower.includes(".") ? lower.split(".").pop()! : lower;
-        if (!validFullNames.has(lower) && !validTableNames.has(shortName)) {
+        const tableObj = snapshot.tables.find(
+          (t) =>
+            tableKey(t.schema, t.name).toLowerCase() === lower ||
+            t.name.toLowerCase() === shortName
+        );
+        if (!tableObj || (!validFullNames.has(lower) && !validTableNames.has(shortName))) {
           return { added: false, error: `Table "${input.table}" does not exist in schema.` };
+        }
+        const colExists = tableObj.columns.some(
+          (c) => c.name.toLowerCase() === input.column.toLowerCase()
+        );
+        if (!colExists) {
+          return {
+            added: false,
+            error: `Column "${input.column}" does not exist on table "${tableObj.name}".`,
+          };
         }
         if (filters.length >= 12) {
           return { added: false, error: "Maximum 12 global filters reached." };
         }
-        filters.push(input);
+        if (filters.some((f) => f.id === input.id)) {
+          return { added: false, error: `Filter ID "${input.id}" already exists.` };
+        }
+        filters.push({
+          ...input,
+          table: tableKey(tableObj.schema, tableObj.name),
+        });
         return { added: true, filterId: input.id };
       },
     }),
@@ -309,17 +329,19 @@ INSTRUCTIONS:
       return buildDeterministicStarterDashboard(snapshot);
     }
 
+    const boundWidgets = bindFiltersToWidgets(widgets, filters);
+
     return {
       title: userPrompt?.trim()
         ? userPrompt.trim().slice(0, 64)
         : `${snapshot.databaseName || "Database"} Complete Intelligence`,
       description:
         result.text?.trim().slice(0, 260) ||
-        `Built with ${widgets.length} verified insights across ${snapshot.stats.tableCount} tables (Zero-Row Privacy Mode).`,
+        `Built with ${boundWidgets.length} verified insights across ${snapshot.stats.tableCount} tables (Zero-Row Privacy Mode).`,
       generatedBy: "ai_agent",
       generatorVersion: DASHBOARD_GENERATOR_VERSION,
       filters,
-      widgets,
+      widgets: boundWidgets,
     };
   } catch (err) {
     console.warn("[Dashboard Agent] Falling back to deterministic starter dashboard:", err);

@@ -142,38 +142,558 @@ export function computeChartStats(
   };
 }
 
+const SQL_CLAUSE_KEYWORDS = new Set([
+  "where",
+  "join",
+  "inner",
+  "left",
+  "right",
+  "full",
+  "outer",
+  "cross",
+  "natural",
+  "on",
+  "using",
+  "group",
+  "order",
+  "having",
+  "limit",
+  "offset",
+  "fetch",
+  "union",
+  "intersect",
+  "except",
+  "set",
+  "values",
+  "select",
+  "as",
+]);
+
+type ParsedFromTable = {
+  schema: string | null;
+  table: string;
+  alias: string | null;
+};
+
+/**
+ * Strips identifier quotes ("...", `...`) and lowercases for matching.
+ */
+function stripIdent(raw: string): string {
+  return raw.replace(/^["`]|["`]$/g, "").trim();
+}
+
+/**
+ * Finds the start index of the main (final top-level) SELECT statement,
+ * skipping any leading CTE `WITH name AS (...)` blocks at paren depth > 0.
+ */
+function findMainSelectStart(sql: string): number {
+  let i = 0;
+  const n = sql.length;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  const isWithStart = /^\s*WITH\b/i.test(sql);
+  if (!isWithStart) return 0;
+
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      i++;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === "`") inBacktick = false;
+      i++;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      inBacktick = true;
+      i++;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+
+    if (depth === 0 && /[a-zA-Z]/.test(ch)) {
+      const prev = i > 0 ? sql[i - 1] : " ";
+      if (!/[a-zA-Z0-9_$]/.test(prev)) {
+        const wordMatch = sql.slice(i).match(/^([a-zA-Z_][a-zA-Z0-9_]*)/);
+        if (wordMatch && wordMatch[1].toUpperCase() === "SELECT") {
+          return i;
+        }
+      }
+    }
+    i++;
+  }
+  return 0;
+}
+
+type TopLevelClauses = {
+  hasUnion: boolean;
+  whereIndex: number | null;
+  whereEnd: number | null;
+  tailIndex: number | null;
+  hasTopLevelOrInWhere: boolean;
+};
+
+/**
+ * Scans top-level SQL clauses (paren depth 0, outside quotes/comments) inside
+ * the main SELECT statement so filters are never injected inside subqueries or
+ * break `WHERE ... OR ...` operator precedence.
+ */
+function findTopLevelClauses(sql: string): TopLevelClauses {
+  const start = findMainSelectStart(sql);
+  let i = start;
+  const n = sql.length;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  let whereIndex: number | null = null;
+  let whereEnd: number | null = null;
+  let tailIndex: number | null = null;
+  let hasUnion = false;
+  let hasTopLevelOrInWhere = false;
+
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      i++;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === "`") inBacktick = false;
+      i++;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      i++;
+      continue;
+    }
+    if (ch === "`") {
+      inBacktick = true;
+      i++;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+
+    if (depth === 0 && /[a-zA-Z]/.test(ch)) {
+      const prev = i > 0 ? sql[i - 1] : " ";
+      if (!/[a-zA-Z0-9_$]/.test(prev)) {
+        const slice = sql.slice(i);
+        const wordMatch = slice.match(/^([a-zA-Z_][a-zA-Z0-9_]*)/);
+        if (wordMatch) {
+          const upper = wordMatch[1].toUpperCase();
+          if (upper === "UNION" || upper === "INTERSECT" || upper === "EXCEPT") {
+            hasUnion = true;
+          } else if (upper === "WHERE" && whereIndex === null && tailIndex === null) {
+            whereIndex = i;
+            whereEnd = i + wordMatch[0].length;
+          } else if (
+            upper === "OR" &&
+            whereIndex !== null &&
+            tailIndex === null
+          ) {
+            hasTopLevelOrInWhere = true;
+          } else if (
+            tailIndex === null &&
+            (upper === "HAVING" ||
+              upper === "LIMIT" ||
+              upper === "OFFSET" ||
+              upper === "FETCH" ||
+              (upper === "GROUP" && /^GROUP\s+BY\b/i.test(slice)) ||
+              (upper === "ORDER" && /^ORDER\s+BY\b/i.test(slice)))
+          ) {
+            tailIndex = i;
+          }
+          i += wordMatch[0].length;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  return { hasUnion, whereIndex, whereEnd, tailIndex, hasTopLevelOrInWhere };
+}
+
+/**
+ * Extracts top-level FROM / JOIN table references and their real SQL aliases
+ * from the main SELECT statement so filters always emit valid qualified refs
+ * (e.g. `d."dept_name"` instead of `"employees"."department"."dept_name"`).
+ */
+export function extractFromTableAliases(sql: string): ParsedFromTable[] {
+  const start = findMainSelectStart(sql);
+  const clauses = findTopLevelClauses(sql);
+  const end = clauses.whereIndex ?? clauses.tailIndex ?? sql.length;
+  const fromSection = sql.slice(start, end);
+
+  // Blank out parenthesized subqueries at depth > 0 while keeping top-level text
+  let flat = "";
+  let depth = 0;
+  let inSingle = false;
+  for (let i = 0; i < fromSection.length; i++) {
+    const ch = fromSection[i];
+    if (ch === "'") {
+      inSingle = !inSingle;
+      flat += " ";
+      continue;
+    }
+    if (inSingle) {
+      flat += " ";
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      flat += " (";
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      flat += ") ";
+      continue;
+    }
+    flat += depth === 0 ? ch : " ";
+  }
+
+  const results: ParsedFromTable[] = [];
+  const ident = `(?:["\`]?[a-zA-Z_][a-zA-Z0-9_]*["\`]?)`;
+  const re = new RegExp(
+    `\\b(?:FROM|JOIN)\\s+(${ident}(?:\\s*\\.\\s*${ident})?)(?:\\s+(?:AS\\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?`,
+    "gi"
+  );
+
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(flat)) !== null) {
+    const rawTable = m[1].replace(/\s+/g, "");
+    if (!rawTable) continue;
+    const parts = rawTable.split(".").map(stripIdent);
+    const schema = parts.length === 2 ? parts[0] : null;
+    const table = parts.length === 2 ? parts[1] : parts[0];
+    const candidateAlias = m[2] ? stripIdent(m[2]) : null;
+    const alias =
+      candidateAlias && !SQL_CLAUSE_KEYWORDS.has(candidateAlias.toLowerCase())
+        ? candidateAlias
+        : null;
+    results.push({ schema, table, alias });
+  }
+
+  return results;
+}
+
+function resolveColumnRefForFrom(
+  rawRef: string,
+  fromTables: ParsedFromTable[],
+  filterTableHint?: string
+): string | null {
+  const parts = rawRef.split(".").map(stripIdent).filter(Boolean);
+  if (parts.length < 1 || parts.length > 3) return null;
+  if (!parts.every((p) => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(p))) return null;
+
+  const col = parts[parts.length - 1];
+  const tableHintRaw =
+    parts.length === 3
+      ? `${parts[0]}.${parts[1]}`
+      : parts.length === 2
+        ? parts[0]
+        : filterTableHint || "";
+  const tableHintParts = tableHintRaw ? tableHintRaw.split(".").map(stripIdent) : [];
+  const hintSchema = tableHintParts.length === 2 ? tableHintParts[0].toLowerCase() : null;
+  const hintName = (tableHintParts.length === 2 ? tableHintParts[1] : tableHintParts[0] || "").toLowerCase();
+
+  // If 2-part ref already uses an exact alias in FROM/JOIN, preserve it
+  if (parts.length === 2) {
+    const byAlias = fromTables.find(
+      (ft) => ft.alias && ft.alias.toLowerCase() === parts[0].toLowerCase()
+    );
+    if (byAlias) return `${byAlias.alias}.${col}`;
+  }
+
+  // Try matching table in FROM/JOIN
+  if (fromTables.length > 0 && hintName) {
+    const matched = fromTables.find((ft) => {
+      const sameTable = ft.table.toLowerCase() === hintName;
+      if (!sameTable) return false;
+      if (hintSchema && ft.schema) return ft.schema.toLowerCase() === hintSchema;
+      return true;
+    });
+    if (!matched) {
+      // Explicit mapping points to a table not present in FROM/JOIN (e.g. wrong table from AI)
+      return null;
+    }
+    if (matched.alias) return `${matched.alias}.${col}`;
+    if (fromTables.length === 1) return col;
+    return matched.schema ? `${matched.schema}.${matched.table}.${col}` : `${matched.table}.${col}`;
+  }
+
+  // Fallback for simple single-table queries with no parsed hint
+  if (parts.length === 3 && fromTables.length === 1 && !fromTables[0].alias) {
+    return col;
+  }
+  return parts.join(".");
+}
+
+/**
+ * Deterministically binds dashboard global filters to every matching widget
+ * (normalizing schema.table.col -> real SQL alias.col, and auto-binding filters
+ * whose table appears in the widget's FROM/JOIN clauses even if the AI omitted them).
+ */
+export function bindFiltersToWidgets(
+  widgets: DashboardWidgetSpec[],
+  filters: DashboardFilterSpec[]
+): DashboardWidgetSpec[] {
+  if (!filters || filters.length === 0) return widgets;
+  const filterById = new Map(filters.map((f) => [f.id, f]));
+
+  return widgets.map((widget) => {
+    const clauses = findTopLevelClauses(widget.sql);
+    if (clauses.hasUnion) return widget;
+    const fromTables = extractFromTableAliases(widget.sql);
+    if (fromTables.length === 0) return widget;
+
+    const bound = new Map<string, string>(); // filterId -> normalized columnRef
+
+    // 1. Normalize any existing explicit mappings from the AI / deterministic generator
+    for (const existing of widget.filterColumns ?? []) {
+      const spec = filterById.get(existing.filterId);
+      const resolved = resolveColumnRefForFrom(existing.columnRef, fromTables, spec?.table);
+      if (resolved) {
+        bound.set(existing.filterId, resolved);
+      }
+    }
+
+    // 2. Auto-bind any global filter whose table exists in this widget's FROM/JOIN
+    for (const f of filters) {
+      if (bound.has(f.id)) continue;
+      const fParts = f.table.split(".").map(stripIdent);
+      const fSchema = fParts.length === 2 ? fParts[0].toLowerCase() : null;
+      const fTable = (fParts.length === 2 ? fParts[1] : fParts[0]).toLowerCase();
+      const matched = fromTables.find((ft) => {
+        if (ft.table.toLowerCase() !== fTable) return false;
+        if (fSchema && ft.schema) return ft.schema.toLowerCase() === fSchema;
+        return true;
+      });
+      if (!matched) continue;
+      const colRef = matched.alias
+        ? `${matched.alias}.${f.column}`
+        : fromTables.length === 1
+          ? f.column
+          : matched.schema
+            ? `${matched.schema}.${matched.table}.${f.column}`
+            : `${matched.table}.${f.column}`;
+      bound.set(f.id, colRef);
+    }
+
+    return {
+      ...widget,
+      filterColumns: Array.from(bound.entries()).map(([filterId, columnRef]) => ({
+        filterId,
+        columnRef,
+      })),
+    };
+  });
+}
+
 /**
  * Safely injects user-supplied dashboard filters into a read-only widget SQL query
  * using strictly parameterized bindings ($1/$2 for Postgres, ? for MySQL/Snowflake).
+ * Supports 1-, 2-, and 3-part columnRefs, resolves real SQL aliases, auto-binds
+ * matching `filterSpecs` (even for previously saved AI dashboards), and injects at
+ * top-level paren depth 0 without corrupting subqueries or `WHERE ... OR ...`.
  */
 export function applyWidgetFilters(
   baseSql: string,
   widget: DashboardWidgetSpec,
   filterValues: FilterValueMap,
-  dialect: DbDialect
+  dialect: DbDialect,
+  filterSpecs?: DashboardFilterSpec[]
 ): { sql: string; params: unknown[] } {
   const cleanSql = baseSql.trim().replace(/;\s*$/, "").trim();
-  const mappings = widget.filterColumns ?? [];
-  if (mappings.length === 0 || !filterValues) {
+  if (!filterValues || Object.keys(filterValues).length === 0) {
+    return { sql: cleanSql, params: [] };
+  }
+
+  const clausesMeta = findTopLevelClauses(cleanSql);
+  if (clausesMeta.hasUnion) {
+    return { sql: cleanSql, params: [] };
+  }
+
+  const fromTables = extractFromTableAliases(cleanSql);
+  const filterById = new Map((filterSpecs ?? []).map((f) => [f.id, f]));
+
+  // Merge explicit widget.filterColumns with auto-bound filterSpecs
+  const merged = new Map<string, string>();
+  for (const map of widget.filterColumns ?? []) {
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*){0,2}$/.test(map.columnRef)) {
+      continue;
+    }
+    const spec = filterById.get(map.filterId);
+    const resolved =
+      fromTables.length > 0
+        ? resolveColumnRefForFrom(map.columnRef, fromTables, spec?.table)
+        : map.columnRef;
+    if (resolved) {
+      merged.set(map.filterId, resolved);
+    }
+  }
+
+  if (filterSpecs && filterSpecs.length > 0 && fromTables.length > 0) {
+    for (const spec of filterSpecs) {
+      if (merged.has(spec.id)) continue;
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(spec.column)) continue;
+      const fParts = spec.table.split(".").map(stripIdent);
+      const fSchema = fParts.length === 2 ? fParts[0].toLowerCase() : null;
+      const fTable = (fParts.length === 2 ? fParts[1] : fParts[0]).toLowerCase();
+      const matched = fromTables.find((ft) => {
+        if (ft.table.toLowerCase() !== fTable) return false;
+        if (fSchema && ft.schema) return ft.schema.toLowerCase() === fSchema;
+        return true;
+      });
+      if (!matched) continue;
+      const colRef = matched.alias
+        ? `${matched.alias}.${spec.column}`
+        : fromTables.length === 1
+          ? spec.column
+          : matched.schema
+            ? `${matched.schema}.${matched.table}.${spec.column}`
+            : `${matched.table}.${spec.column}`;
+      merged.set(spec.id, colRef);
+    }
+  }
+
+  if (merged.size === 0) {
     return { sql: cleanSql, params: [] };
   }
 
   const clauses: string[] = [];
   const params: unknown[] = [];
-
   const placeholder = (idx: number) => (dialect === "postgres" ? `$${idx}` : "?");
 
-  for (const map of mappings) {
-    const fv = filterValues[map.filterId];
+  for (const [filterId, columnRef] of merged.entries()) {
+    const fv = filterValues[filterId];
     if (!fv) continue;
 
-    // Validate column reference strictly to prevent SQL injection via columnRef
-    if (!/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$/.test(map.columnRef)) {
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*){0,2}$/.test(columnRef)) {
       continue;
     }
 
-    const parts = map.columnRef.split(".");
+    const parts = columnRef.split(".");
     const safeCol = parts.map((p) => quoteIdentifier(p, dialect)).join(".");
+    const filterSpec = filterById.get(filterId);
 
     if (fv.from && /^\d{4}-\d{2}-\d{2}$/.test(fv.from)) {
       params.push(fv.from);
@@ -184,8 +704,20 @@ export function applyWidgetFilters(
       clauses.push(`${safeCol} <= ${placeholder(params.length)}`);
     }
     if (fv.value && fv.value.trim().length > 0 && fv.value.trim().length <= 120) {
-      params.push(fv.value.trim());
-      clauses.push(`${safeCol} = ${placeholder(params.length)}`);
+      const trimmed = fv.value.trim();
+      if (filterSpec?.type === "search") {
+        params.push(`%${trimmed}%`);
+        if (dialect === "postgres") {
+          clauses.push(`CAST(${safeCol} AS TEXT) ILIKE ${placeholder(params.length)}`);
+        } else if (dialect === "mysql") {
+          clauses.push(`LOWER(CAST(${safeCol} AS CHAR)) LIKE LOWER(${placeholder(params.length)})`);
+        } else {
+          clauses.push(`CAST(${safeCol} AS VARCHAR) ILIKE ${placeholder(params.length)}`);
+        }
+      } else {
+        params.push(trimmed);
+        clauses.push(`${safeCol} = ${placeholder(params.length)}`);
+      }
     }
   }
 
@@ -193,25 +725,25 @@ export function applyWidgetFilters(
     return { sql: cleanSql, params: [] };
   }
 
-  // Only inject WHERE clauses on simple single SELECT queries without UNION
-  if (/\bUNION\b/i.test(cleanSql)) {
-    return { sql: cleanSql, params: [] };
-  }
-
   const cond = clauses.join(" AND ");
-  const whereMatch = cleanSql.match(/\bWHERE\b/i);
-  if (whereMatch && whereMatch.index !== undefined) {
-    const insertPos = whereMatch.index + whereMatch[0].length;
+  if (clausesMeta.whereIndex !== null && clausesMeta.whereEnd !== null) {
+    const before = cleanSql.slice(0, clausesMeta.whereEnd);
+    const existingWhere = cleanSql
+      .slice(clausesMeta.whereEnd, clausesMeta.tailIndex ?? cleanSql.length)
+      .trim();
+    const tail = clausesMeta.tailIndex !== null ? ` ${cleanSql.slice(clausesMeta.tailIndex)}` : "";
+    const wrappedExisting = clausesMeta.hasTopLevelOrInWhere
+      ? `(${existingWhere})`
+      : existingWhere;
     return {
-      sql: `${cleanSql.slice(0, insertPos)} (${cond}) AND ${cleanSql.slice(insertPos)}`,
+      sql: `${before} (${cond}) AND ${wrappedExisting}${tail}`,
       params,
     };
   }
 
-  const tailMatch = cleanSql.match(/\b(GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT)\b/i);
-  if (tailMatch && tailMatch.index !== undefined) {
+  if (clausesMeta.tailIndex !== null) {
     return {
-      sql: `${cleanSql.slice(0, tailMatch.index)} WHERE ${cond} ${cleanSql.slice(tailMatch.index)}`,
+      sql: `${cleanSql.slice(0, clausesMeta.tailIndex)} WHERE ${cond} ${cleanSql.slice(clausesMeta.tailIndex)}`,
       params,
     };
   }
