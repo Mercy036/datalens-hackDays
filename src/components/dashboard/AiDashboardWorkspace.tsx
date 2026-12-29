@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Sparkles,
   RefreshCw,
@@ -125,6 +126,7 @@ export function AiDashboardWorkspace({
   const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
   const [batchLoading, setBatchLoading] = useState(false);
   const [focusOpen, setFocusOpen] = useState(false);
+  const [architectOpen, setArchitectOpen] = useState(false);
   const [schemaLoading, setSchemaLoading] = useState(false);
   const [schemaContext, setSchemaContext] = useState<SchemaExplorerSummary | null>(null);
   const [focusConfig, setFocusConfig] = useState<DashboardFocusSelection>({
@@ -134,6 +136,20 @@ export function AiDashboardWorkspace({
     tableCombinations: [],
   });
   const loadSeqRef = useRef(0);
+  const promptInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!architectOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setArchitectOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    const focusTimer = window.setTimeout(() => promptInputRef.current?.focus(), 140);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.clearTimeout(focusTimer);
+    };
+  }, [architectOpen]);
 
   const loadDashboards = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -299,6 +315,7 @@ export function AiDashboardWorkspace({
         setSectionFilter("all");
         setPrompt("");
         setFocusOpen(false);
+        setArchitectOpen(false);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Dashboard agent error.");
@@ -326,6 +343,7 @@ export function AiDashboardWorkspace({
         setFilterValues({});
         setSectionFilter("all");
         setRefreshTick((t) => t + 1);
+        setArchitectOpen(false);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Rebuild failed.");
@@ -361,201 +379,7 @@ export function AiDashboardWorkspace({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Apple-grade Prompt Builder Surface */}
-      <div className="rounded-2xl border border-border/60 bg-card/60 backdrop-blur-xl p-5 sm:p-6 shadow-[0_4px_24px_-12px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4 text-primary" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                  AI Dashboard Architect
-                </h2>
-                <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                  <ShieldCheck className="w-3 h-3" />
-                  Zero-Row Privacy
-                </span>
-                {activeDashboard && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border/60 tabular-nums">
-                    {activeDashboard.spec.widgets.length} insights
-                    {activeDashboard.spec.filters.length > 0 && ` · ${activeDashboard.spec.filters.length} filters`}
-                  </span>
-                )}
-                <InfoTip label="The AI agent reads ONLY your Data Dictionary (tables, columns, types, PK/FK, descriptions) to pick chart tools and write validated read-only SQL blueprints. Raw rows go directly from your database to your browser and are never sent to AI." />
-              </div>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {connectionName ? `${connectionName} · ` : ""}
-                Unrestricted insight discovery across all 9 chart tools (KPI, area, line, composed, bar, pie, scatter, radar, table)
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <ActionTooltip label="Re-scan metadata and rebuild ALL deterministic insights across every table & relationship">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleRebuildFull}
-                disabled={rebuilding || loading}
-                className="h-8 rounded-full text-xs gap-1.5"
-              >
-                <RotateCcw className={cn("w-3.5 h-3.5", rebuilding && "animate-spin")} />
-                {rebuilding ? "Rebuilding…" : "Rebuild All"}
-              </Button>
-            </ActionTooltip>
-
-            <ActionTooltip label="Re-run every chart query on the active dashboard">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setRefreshTick((t) => t + 1)}
-                disabled={loading || !activeDashboard}
-                className="h-8 rounded-full text-xs gap-1.5"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Refresh
-              </Button>
-            </ActionTooltip>
-          </div>
-        </div>
-
-        <form onSubmit={handleGenerate} className="flex flex-col sm:flex-row gap-2.5">
-          <div className="relative flex-1">
-            <input
-              type="text"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              disabled={generating}
-              placeholder="Ask the AI agent to build any custom dashboard (e.g., 'Complete revenue, FK join rankings & correlations')…"
-              className="w-full h-11 rounded-xl border border-border/70 bg-background/80 pl-4 pr-4 text-sm placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/40 transition-all"
-            />
-          </div>
-          <ActionTooltip label="Ask the AI Dashboard Agent to design and save an unrestricted multi-section dashboard from your Data Dictionary">
-            <Button
-              type="submit"
-              disabled={generating || (!prompt.trim() && !hasFocusSelection)}
-              className="h-11 px-5 rounded-xl gap-2 shrink-0 font-medium shadow-sm"
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Architecting…
-                </>
-              ) : (
-                <>
-                  <Plus className="w-4 h-4" />
-                  Build Dashboard
-                </>
-              )}
-            </Button>
-          </ActionTooltip>
-        </form>
-
-        {/* Starter chips + Combine Tables & Focus trigger */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {PROMPT_SUGGESTIONS.map((s) => (
-              <ActionTooltip key={s} label="Generate this custom dashboard using schema metadata only">
-                <button
-                  type="button"
-                  disabled={generating}
-                  onClick={() => handleGenerate(undefined, s)}
-                  className="text-[11px] px-3 py-1 rounded-full border border-border/60 bg-secondary/40 hover:bg-secondary hover:border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
-                >
-                  {s}
-                </button>
-              </ActionTooltip>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={handleToggleFocus}
-            className={cn(
-              "inline-flex items-center gap-1.5 text-[11px] font-medium px-3 py-1.5 rounded-full border transition-colors shrink-0",
-              focusOpen || hasFocusSelection
-                ? "bg-primary/12 border-primary/35 text-primary"
-                : "border-border/60 bg-secondary/40 text-muted-foreground hover:text-foreground hover:bg-secondary"
-            )}
-          >
-            <SlidersHorizontal className="w-3 h-3" />
-            Tables &amp; Combinations
-            {hasFocusSelection && (
-              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-primary text-primary-foreground text-[9px] tabular-nums">
-                {focusConfig.preferredTables.length +
-                  focusConfig.preferredColumns.length +
-                  focusConfig.customTags.length +
-                  focusConfig.tableCombinations.length}
-              </span>
-            )}
-            {focusOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
-        </div>
-
-        {/* Expandable Data Focus & Table Combination Builder */}
-        {focusOpen && (
-          <div className="mt-4 pt-4 border-t border-border/50 space-y-3">
-            {schemaLoading ? (
-              <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="w-4 h-4 animate-spin text-primary" />
-                Loading schema tables &amp; verified relationships…
-              </div>
-            ) : schemaContext ? (
-              <>
-                <TableCombinationBuilder
-                  compact
-                  schema={schemaContext}
-                  value={focusConfig}
-                  onChange={setFocusConfig}
-                />
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/45">
-                  {hasFocusSelection && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-8 text-xs text-muted-foreground"
-                      onClick={() =>
-                        setFocusConfig({
-                          preferredTables: [],
-                          preferredColumns: [],
-                          customTags: [],
-                          tableCombinations: [],
-                        })
-                      }
-                    >
-                      Clear Selections
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={generating || (!prompt.trim() && !hasFocusSelection)}
-                    onClick={() => handleGenerate()}
-                    className="h-8 rounded-lg gap-1.5 text-xs"
-                  >
-                    {generating ? (
-                      <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Building…</>
-                    ) : (
-                      <><Sparkles className="w-3.5 h-3.5" /> Build Focused Dashboard</>
-                    )}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground py-4">
-                Could not load schema tables for this connection yet.
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-
+    <div className="space-y-6 pb-20">
       {/* Error banner */}
       {error && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-400">
@@ -897,14 +721,316 @@ export function AiDashboardWorkspace({
           })}
         </div>
       ) : (
-        <div className="rounded-2xl border border-dashed border-border/70 py-16 text-center px-6">
-          <LayoutGrid className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
-          <p className="text-sm font-medium text-foreground">No dashboard ready yet</p>
-          <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-            Connect a database or use the prompt box above to generate an interactive dashboard from your Data Dictionary.
-          </p>
+        <div className="rounded-2xl border border-dashed border-border/70 py-16 text-center px-6 space-y-3">
+          <LayoutGrid className="w-8 h-8 text-muted-foreground/40 mx-auto" />
+          <div>
+            <p className="text-sm font-medium text-foreground">No dashboard ready yet</p>
+            <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
+              Connect a database or open the floating AI Dashboard Architect to generate an interactive dashboard from your Data Dictionary.
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setArchitectOpen(true)}
+            className="rounded-full gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-medium"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Open AI Architect
+          </Button>
         </div>
       )}
+
+      {/* Floating Green AI Dashboard Architect Panel & Launcher */}
+      <AnimatePresence>
+        {architectOpen && (
+          <>
+            <motion.button
+              key="architect-backdrop"
+              type="button"
+              aria-label="Close AI Dashboard Architect"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              onClick={() => setArchitectOpen(false)}
+              className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px] cursor-default"
+            />
+            <motion.div
+              key="architect-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-label="AI Dashboard Architect"
+              initial={{ opacity: 0, scale: 0.94, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              transition={{ type: "spring", stiffness: 360, damping: 30, mass: 0.85 }}
+              className={cn(
+                "fixed bottom-24 right-4 sm:right-6 z-50 origin-bottom-right",
+                "w-[calc(100vw-2rem)] sm:w-[700px] max-h-[calc(100vh-8rem)] overflow-y-auto",
+                focusOpen && "lg:w-[880px]",
+                "rounded-2xl border border-emerald-500/25 bg-card/95 backdrop-blur-2xl p-5 sm:p-6",
+                "shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65),0_0_0_1px_rgba(16,185,129,0.08)]"
+              )}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0 shadow-[0_0_20px_-4px_rgba(16,185,129,0.5)]">
+                    <Sparkles className="w-4.5 h-4.5 text-emerald-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                        AI Dashboard Architect
+                      </h2>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                        <ShieldCheck className="w-3 h-3" />
+                        Zero-Row Privacy
+                      </span>
+                      {activeDashboard && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border/60 tabular-nums">
+                          {activeDashboard.spec.widgets.length} insights
+                          {activeDashboard.spec.filters.length > 0 && ` · ${activeDashboard.spec.filters.length} filters`}
+                        </span>
+                      )}
+                      <InfoTip label="The AI agent reads ONLY your Data Dictionary (tables, columns, types, PK/FK, descriptions) to pick chart tools and write validated read-only SQL blueprints. Raw rows go directly from your database to your browser and are never sent to AI." />
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {connectionName ? `${connectionName} · ` : ""}
+                      Unrestricted insight discovery across all 9 chart tools (KPI, area, line, composed, bar, pie, scatter, radar, table)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <ActionTooltip label="Re-scan metadata and rebuild ALL deterministic insights across every table & relationship">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleRebuildFull}
+                      disabled={rebuilding || loading}
+                      className="h-8 rounded-full text-xs gap-1.5"
+                    >
+                      <RotateCcw className={cn("w-3.5 h-3.5", rebuilding && "animate-spin")} />
+                      {rebuilding ? "Rebuilding…" : "Rebuild All"}
+                    </Button>
+                  </ActionTooltip>
+
+                  <ActionTooltip label="Re-run every chart query on the active dashboard">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setRefreshTick((t) => t + 1)}
+                      disabled={loading || !activeDashboard}
+                      className="h-8 rounded-full text-xs gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Refresh
+                    </Button>
+                  </ActionTooltip>
+
+                  <button
+                    type="button"
+                    onClick={() => setArchitectOpen(false)}
+                    aria-label="Close AI Dashboard Architect"
+                    className="h-8 w-8 rounded-full border border-border/60 bg-secondary/40 hover:bg-secondary flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span className="flex-1 min-w-0 break-words">{error}</span>
+                  <button type="button" onClick={() => setError(null)} className="opacity-70 hover:opacity-100">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleGenerate} className="flex flex-col sm:flex-row gap-2.5">
+                <div className="relative flex-1">
+                  <input
+                    ref={promptInputRef}
+                    type="text"
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    disabled={generating}
+                    placeholder="Ask the AI agent to build any custom dashboard (e.g., 'Complete revenue, FK join rankings & correlations')…"
+                    className="w-full h-11 rounded-xl border border-border/70 bg-background/85 pl-4 pr-4 text-sm placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500/45 transition-all"
+                  />
+                </div>
+                <ActionTooltip label="Ask the AI Dashboard Agent to design and save an unrestricted multi-section dashboard from your Data Dictionary">
+                  <Button
+                    type="submit"
+                    disabled={generating || (!prompt.trim() && !hasFocusSelection)}
+                    className="h-11 px-5 rounded-xl gap-2 shrink-0 font-medium bg-emerald-500 hover:bg-emerald-400 text-emerald-950 shadow-sm"
+                  >
+                    {generating ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Architecting…
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-4 h-4" />
+                        Build Dashboard
+                      </>
+                    )}
+                  </Button>
+                </ActionTooltip>
+              </form>
+
+              {/* Starter chips + Combine Tables & Focus trigger */}
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {PROMPT_SUGGESTIONS.map((s) => (
+                    <ActionTooltip key={s} label="Generate this custom dashboard using schema metadata only">
+                      <button
+                        type="button"
+                        disabled={generating}
+                        onClick={() => handleGenerate(undefined, s)}
+                        className="text-[11px] px-3 py-1.5 rounded-full border border-border/60 bg-secondary/45 hover:bg-secondary hover:border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50 text-left"
+                      >
+                        {s}
+                      </button>
+                    </ActionTooltip>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleFocus}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 text-[11px] font-medium px-3 py-1.5 rounded-full border transition-colors shrink-0",
+                    focusOpen || hasFocusSelection
+                      ? "bg-emerald-500/12 border-emerald-500/35 text-emerald-400"
+                      : "border-border/60 bg-secondary/45 text-muted-foreground hover:text-foreground hover:bg-secondary"
+                  )}
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Tables &amp; Combinations
+                  {hasFocusSelection && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-500 text-emerald-950 text-[9px] tabular-nums font-semibold">
+                      {focusConfig.preferredTables.length +
+                        focusConfig.preferredColumns.length +
+                        focusConfig.customTags.length +
+                        focusConfig.tableCombinations.length}
+                    </span>
+                  )}
+                  {focusOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+              </div>
+
+              {/* Expandable Data Focus & Table Combination Builder */}
+              {focusOpen && (
+                <div className="mt-4 pt-4 border-t border-border/50 space-y-3">
+                  {schemaLoading ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                      Loading schema tables &amp; verified relationships…
+                    </div>
+                  ) : schemaContext ? (
+                    <>
+                      <TableCombinationBuilder
+                        compact
+                        schema={schemaContext}
+                        value={focusConfig}
+                        onChange={setFocusConfig}
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/45">
+                        {hasFocusSelection && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 text-xs text-muted-foreground"
+                            onClick={() =>
+                              setFocusConfig({
+                                preferredTables: [],
+                                preferredColumns: [],
+                                customTags: [],
+                                tableCombinations: [],
+                              })
+                            }
+                          >
+                            Clear Selections
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={generating || (!prompt.trim() && !hasFocusSelection)}
+                          onClick={() => handleGenerate()}
+                          className="h-8 rounded-lg gap-1.5 text-xs bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-medium"
+                        >
+                          {generating ? (
+                            <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Building…</>
+                          ) : (
+                            <><Sparkles className="w-3.5 h-3.5" /> Build Focused Dashboard</>
+                          )}
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-muted-foreground py-4">
+                      Could not load schema tables for this connection yet.
+                    </p>
+                  )}
+                </div>
+              )}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Green AI Launcher Button */}
+      <ActionTooltip
+        side="left"
+        disabled={architectOpen}
+        label="Open AI Dashboard Architect (build custom dashboards, rebuild, or combine tables)"
+      >
+        <motion.button
+          type="button"
+          whileHover={{ scale: 1.05 }}
+          whileTap={{ scale: 0.96 }}
+          onClick={() => setArchitectOpen((v) => !v)}
+          aria-expanded={architectOpen}
+          aria-label={architectOpen ? "Close AI Dashboard Architect" : "Open AI Dashboard Architect"}
+          className={cn(
+            "fixed bottom-6 right-6 z-50 inline-flex items-center justify-center gap-2 rounded-full",
+            "bg-gradient-to-br from-emerald-400 via-emerald-500 to-green-600 text-emerald-950",
+            "border border-emerald-200/45 font-semibold text-xs tracking-tight",
+            "shadow-[0_12px_32px_-6px_rgba(16,185,129,0.6),0_0_0_1px_rgba(16,185,129,0.2)]",
+            "hover:shadow-[0_16px_40px_-6px_rgba(16,185,129,0.78),0_0_0_4px_rgba(16,185,129,0.16)]",
+            "transition-shadow cursor-pointer",
+            architectOpen ? "h-12 w-12" : "h-12 px-4 sm:px-5"
+          )}
+        >
+          {generating || rebuilding ? (
+            <Loader2 className="w-4.5 h-4.5 animate-spin shrink-0" />
+          ) : architectOpen ? (
+            <X className="w-4.5 h-4.5 shrink-0" />
+          ) : (
+            <>
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">AI Architect</span>
+            </>
+          )}
+          {!architectOpen && hasFocusSelection && !(generating || rebuilding) && (
+            <span className="absolute -top-1 -right-1 h-5 min-w-[20px] px-1 rounded-full bg-foreground text-background text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
+              {focusConfig.preferredTables.length +
+                focusConfig.preferredColumns.length +
+                focusConfig.customTags.length +
+                focusConfig.tableCombinations.length}
+            </span>
+          )}
+        </motion.button>
+      </ActionTooltip>
     </div>
   );
 }

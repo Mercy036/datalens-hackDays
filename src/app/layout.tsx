@@ -1,8 +1,10 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import { Toaster } from "@/src/components/ui/sonner";
 import { ThemeProvider } from "@/src/components/theme-provider";
 import { TooltipProvider } from "@/src/components/ui/tooltip";
+import { NavigationProgress } from "@/src/components/ui/navigation-progress";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -20,6 +22,9 @@ export default function RootLayout({
       <body className="antialiased">
         <ThemeProvider>
           <TooltipProvider delayDuration={200} skipDelayDuration={100}>
+            <Suspense fallback={null}>
+              <NavigationProgress />
+            </Suspense>
             {children}
             <Toaster />
             <Analytics />
