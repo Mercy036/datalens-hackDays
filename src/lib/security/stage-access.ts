@@ -1,6 +1,12 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/src/db";
-import { connectionDepartments, connectionRoles, connections, workspaceMembers } from "@/src/db/schema";
+import {
+  connectionDepartments,
+  connectionRoles,
+  connections,
+  customDashboardMembers,
+  workspaceMembers,
+} from "@/src/db/schema";
 import {
   ALL_SIDEBAR_FEATURE_KEYS,
   mapStageNameToLegacyRole,
@@ -94,6 +100,23 @@ export async function resolveStageRbacMembership(
         allowedFeatures = deptRow.allowedFeatures.filter(
           (f): f is SidebarFeatureKey => validSet.has(f)
         );
+      }
+    }
+
+    // If member is assigned to one or more custom dashboard groups, ensure "dashboard" is accessible
+    if (!allowedFeatures.includes("dashboard")) {
+      const [assignedDash] = await db
+        .select({ id: customDashboardMembers.id })
+        .from(customDashboardMembers)
+        .where(
+          and(
+            eq(customDashboardMembers.connectionId, conn.id),
+            eq(customDashboardMembers.memberId, membership.id)
+          )
+        )
+        .limit(1);
+      if (assignedDash) {
+        allowedFeatures = ["dashboard", ...allowedFeatures];
       }
     }
   }

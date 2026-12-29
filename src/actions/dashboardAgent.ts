@@ -5,9 +5,12 @@ import { db } from "@/src/db";
 import { aiDashboards } from "@/src/db/schema";
 import {
   DEMO_CONNECTION_ID,
+  getCurrentSessionUserId,
   requireWorkspacePermission,
   resolveAuthorizedConnection,
 } from "@/src/lib/security/connections";
+import { ensureRbacSchema } from "@/src/lib/security/rbac-schema";
+import { getAssignedCustomDashboardIdsForUser } from "./customDashboards";
 import {
   DEFAULT_QUERY_TIMEOUT_MS,
   enforceRowLimit,
@@ -59,6 +62,9 @@ function toDTO(row: typeof aiDashboards.$inferSelect): SavedDashboardDTO {
     prompt: row.prompt,
     spec: DashboardSpecSchema.parse(row.spec),
     isDefault: row.isDefault,
+    isCustomGroup: row.isCustomGroup,
+    groupName: row.groupName ?? null,
+    assignedTables: Array.isArray(row.assignedTables) ? row.assignedTables : [],
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -68,13 +74,30 @@ export async function listDashboardsAction(
   connectionId: string
 ): Promise<{ success: boolean; data: SavedDashboardDTO[]; error?: string }> {
   try {
+    await ensureRbacSchema();
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved) {
       return { success: false, data: [], error: "Unauthorized or connection not found." };
     }
 
+    const sessionUserId = await getCurrentSessionUserId();
+    const rows = await db
+      .select()
+      .from(aiDashboards)
+      .where(eq(aiDashboards.connectionId, resolved.id))
+      .orderBy(desc(aiDashboards.isDefault), desc(aiDashboards.createdAt));
+
+    const hasCustomGroups = rows.some((r) => r.isCustomGroup);
+    if (!resolved.isOwner && hasCustomGroups) {
+      const assignedIds = new Set(
+        await getAssignedCustomDashboardIdsForUser(resolved.id, sessionUserId)
+      );
+      const allowed = rows.filter((r) => r.isCustomGroup && assignedIds.has(r.id)).map(toDTO);
+      return { success: true, data: allowed };
+    }
+
     const cacheHit = await getCachedValue<SavedDashboardDTO[]>(
-      resolved.userId,
+      sessionUserId ?? resolved.userId,
       resolved.id,
       "dashboards",
       "list",
@@ -84,14 +107,8 @@ export async function listDashboardsAction(
       return { success: true, data: cacheHit.data };
     }
 
-    const rows = await db
-      .select()
-      .from(aiDashboards)
-      .where(eq(aiDashboards.connectionId, resolved.id))
-      .orderBy(desc(aiDashboards.isDefault), desc(aiDashboards.createdAt));
-
     const dtos = rows.map(toDTO);
-    await setCachedValue(resolved.userId, resolved.id, "dashboards", "list", dtos, 120);
+    await setCachedValue(sessionUserId ?? resolved.userId, resolved.id, "dashboards", "list", dtos, 120);
     return { success: true, data: dtos };
   } catch (err: unknown) {
     return {
@@ -108,8 +125,15 @@ export async function listDashboardsAction(
  */
 export async function getOrCreateDefaultDashboardAction(
   connectionId: string
-): Promise<{ success: boolean; data?: SavedDashboardDTO; all?: SavedDashboardDTO[]; error?: string }> {
+): Promise<{
+  success: boolean;
+  data?: SavedDashboardDTO;
+  all?: SavedDashboardDTO[];
+  restrictedToCustomGroups?: boolean;
+  error?: string;
+}> {
   try {
+    await ensureRbacSchema();
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved) {
       return { success: false, error: "Unauthorized or connection not found." };
@@ -120,6 +144,31 @@ export async function getOrCreateDefaultDashboardAction(
       .from(aiDashboards)
       .where(eq(aiDashboards.connectionId, resolved.id))
       .orderBy(desc(aiDashboards.isDefault), desc(aiDashboards.createdAt));
+
+    const hasCustomGroups = existing.some((r) => r.isCustomGroup);
+    if (!resolved.isOwner && hasCustomGroups) {
+      const sessionUserId = await getCurrentSessionUserId();
+      const assignedIds = new Set(
+        await getAssignedCustomDashboardIdsForUser(resolved.id, sessionUserId)
+      );
+      const allowedDtos = existing
+        .filter((r) => r.isCustomGroup && assignedIds.has(r.id))
+        .map(toDTO);
+      if (allowedDtos.length === 0) {
+        return {
+          success: false,
+          restrictedToCustomGroups: true,
+          error:
+            "Access restricted. No custom dashboard group has been assigned to your account.",
+        };
+      }
+      return {
+        success: true,
+        restrictedToCustomGroups: true,
+        data: allowedDtos[0],
+        all: allowedDtos,
+      };
+    }
 
     if (existing.length > 0) {
       const dtos = existing.map(toDTO);
@@ -351,7 +400,7 @@ export async function executeDashboardWidgetsBatchAction(
   connectionId: string,
   widgets: DashboardWidgetSpec[],
   filterValues: FilterValueMap = {},
-  options: { skipCache?: boolean; ttlSeconds?: number } = {}
+  options: { skipCache?: boolean; ttlSeconds?: number; dashboardId?: string } = {}
 ): Promise<{
   success: boolean;
   results: Record<string, WidgetExecutionResult>;
@@ -365,6 +414,7 @@ export async function executeDashboardWidgetsBatchAction(
   }
 
   try {
+    await ensureRbacSchema();
     const resolved = await resolveAuthorizedConnection(connectionId);
     if (!resolved) {
       return { success: false, results, error: "Unauthorized or connection not found." };
@@ -375,6 +425,34 @@ export async function executeDashboardWidgetsBatchAction(
         results,
         error: "This connection was encrypted with a different key. Reconnect it to load live widget data.",
       };
+    }
+
+    if (!resolved.isOwner) {
+      const customRows = await db
+        .select({ id: aiDashboards.id, assignedTables: aiDashboards.assignedTables })
+        .from(aiDashboards)
+        .where(and(eq(aiDashboards.connectionId, resolved.id), eq(aiDashboards.isCustomGroup, true)));
+
+      if (customRows.length > 0) {
+        const sessionUserId = await getCurrentSessionUserId();
+        const assignedIds = new Set(
+          await getAssignedCustomDashboardIdsForUser(resolved.id, sessionUserId)
+        );
+        if (options.dashboardId && !assignedIds.has(options.dashboardId)) {
+          return {
+            success: false,
+            results,
+            error: "Access restricted: you do not have permission to view this dashboard group.",
+          };
+        }
+        if (assignedIds.size === 0) {
+          return {
+            success: false,
+            results,
+            error: "Access restricted: no custom dashboard group assigned to your account.",
+          };
+        }
+      }
     }
 
     const ttlSeconds = options.ttlSeconds ?? 180;

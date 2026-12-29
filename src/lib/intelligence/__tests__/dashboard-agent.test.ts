@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applyWidgetFilters,
   buildDeterministicStarterDashboard,
+  buildScopedSnapshotForTables,
   computeChartStats,
 } from "../dashboard-stats";
 import { DashboardSpecSchema, type DashboardWidgetSpec } from "../dashboard-types";
@@ -257,6 +258,31 @@ describe("DASHBOARD_CHART_TOOL_NAMES", () => {
         (DASHBOARD_CHART_TOOL_NAMES as readonly string[]).includes(name),
         `Missing chart tool: ${name}`
       );
+    }
+  });
+});
+
+describe("buildScopedSnapshotForTables (Custom Dashboard Groups)", () => {
+  it("filters tables and relationships strictly to the selected group tables and generates scoped charts", () => {
+    const scoped = buildScopedSnapshotForTables(sampleSnapshot, ["public.customers"]);
+    assert.equal(scoped.tables.length, 1);
+    assert.equal(scoped.tables[0].name, "customers");
+    // Cross-table FK relationship to orders must be excluded when orders is not in the group
+    assert.equal(scoped.relationships.length, 0);
+
+    const spec = buildDeterministicStarterDashboard(scoped, {
+      includeAllSelectedTables: true,
+      customTitle: "Customers Group",
+      customDescription: "Scoped to customers table only",
+    });
+    assert.equal(spec.title, "Customers Group");
+    assert.ok(spec.widgets.length >= 1);
+    for (const w of spec.widgets) {
+      assert.ok(
+        w.sourceTables.every((t) => t.toLowerCase().includes("customers")),
+        `Unexpected table in scoped widget: ${w.sourceTables.join(", ")}`
+      );
+      assert.ok(!w.sql.toLowerCase().includes("orders"));
     }
   });
 });

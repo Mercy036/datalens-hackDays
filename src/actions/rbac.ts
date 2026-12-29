@@ -4,7 +4,15 @@ import crypto from "crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/src/db";
-import { auditLogs, connectionDepartments, connectionRoles, connections, user, workspaceMembers } from "@/src/db/schema";
+import {
+  auditLogs,
+  connectionDepartments,
+  connectionRoles,
+  connections,
+  customDashboardMembers,
+  user,
+  workspaceMembers,
+} from "@/src/db/schema";
 import {
   getCurrentSessionUserId,
   resolveAuthorizedConnection,
@@ -333,6 +341,22 @@ export async function joinConnectionBySecretAction(secretKey: string): Promise<
         roleName = roleRow.name;
         allowedFeatures = Array.isArray(roleRow.allowedFeatures) ? roleRow.allowedFeatures : [];
       }
+    }
+
+    if (conn.rbacEnabled && !allowedFeatures.includes("dashboard")) {
+      const [assignedDash] = await db
+        .select({ id: customDashboardMembers.id })
+        .from(customDashboardMembers)
+        .where(
+          and(
+            eq(customDashboardMembers.connectionId, conn.id),
+            eq(customDashboardMembers.memberId, membership.id)
+          )
+        )
+        .limit(1);
+      if (assignedDash) {
+        allowedFeatures = ["dashboard", ...allowedFeatures];
+      }
     } else if (conn.rbacEnabled) {
       const [roleRow] = await db
         .select()
@@ -347,6 +371,22 @@ export async function joinConnectionBySecretAction(secretKey: string): Promise<
       if (roleRow) {
         roleName = roleRow.name;
         allowedFeatures = Array.isArray(roleRow.allowedFeatures) ? roleRow.allowedFeatures : [];
+      }
+    }
+
+    if (conn.rbacEnabled && !allowedFeatures.includes("dashboard")) {
+      const [assignedDash] = await db
+        .select({ id: customDashboardMembers.id })
+        .from(customDashboardMembers)
+        .where(
+          and(
+            eq(customDashboardMembers.connectionId, conn.id),
+            eq(customDashboardMembers.memberId, membership.id)
+          )
+        )
+        .limit(1);
+      if (assignedDash) {
+        allowedFeatures = ["dashboard", ...allowedFeatures];
       }
     }
 

@@ -323,6 +323,9 @@ export const aiDashboards = pgTable("ai_dashboards", {
   prompt: text("prompt"),
   spec: jsonb("spec").notNull(),
   isDefault: boolean("is_default").notNull().default(false),
+  isCustomGroup: boolean("is_custom_group").notNull().default(false),
+  groupName: text("group_name"),
+  assignedTables: jsonb("assigned_tables").$type<string[]>().notNull().default([]),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (t) => [
@@ -442,6 +445,20 @@ export const workspaceMembers = pgTable("workspace_members", {
 }, (t) => [
   index("idx_workspace_members_conn").on(t.connectionId),
   index("idx_workspace_members_user").on(t.userId),
+]);
+
+// Custom Dashboard Group Access Assignments (maps workspace_members to specific custom dashboards)
+export const customDashboardMembers = pgTable("custom_dashboard_members", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id").notNull(),
+  dashboardId: text("dashboard_id").notNull().references(() => aiDashboards.id, { onDelete: "cascade" }),
+  memberId: text("member_id").notNull().references(() => workspaceMembers.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  unique("unique_custom_dashboard_member").on(t.dashboardId, t.memberId),
+  index("idx_custom_dash_members_conn").on(t.connectionId),
+  index("idx_custom_dash_members_dash").on(t.dashboardId),
+  index("idx_custom_dash_members_member").on(t.memberId),
 ]);
 
 // Collaborative Documentation Comments on Tables / Columns

@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ChevronsUpDown,
+  ChevronDown,
   Menu,
   X,
   Plus,
@@ -28,17 +29,23 @@ import {
   Users,
   Settings,
   Workflow,
+  Sparkles,
 } from "lucide-react";
 import { ThemeToggle } from "../theme-toggle";
 import { useState, useEffect, createContext, useContext } from "react";
 import { authClient } from "@/src/components/landing/auth";
 import { getUserConnections } from "@/src/actions/db";
+import {
+  getSidebarCustomDashboardsAction,
+  type SidebarCustomDashboardItem,
+} from "@/src/actions/customDashboards";
 import type { SafeConnectionDTO } from "@/src/lib/security/connections";
 import {
   getFirstAllowedRoute,
   type SidebarFeatureKey,
 } from "@/src/lib/security/rbac";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/src/components/ui/popover";
 import { SourceSwitcher } from "./SourceSwitcher";
 import { clearClientCacheScope, getClientCache, setClientCache } from "@/src/lib/cache/client-cache";
 import { cn } from "@/src/lib/utils";
@@ -107,6 +114,9 @@ const DashboardLayout = ({
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [lastConnId, setLastConnId] = useState<string>(DEMO_ID);
   const [connections, setConnections] = useState<SafeConnectionDTO[]>([]);
+  const [customDashboards, setCustomDashboards] = useState<SidebarCustomDashboardItem[]>([]);
+  const [hasCustomDashboards, setHasCustomDashboards] = useState(false);
+  const [dashboardMenuOpen, setDashboardMenuOpen] = useState(true);
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = authClient.useSession();
@@ -175,6 +185,41 @@ const DashboardLayout = ({
       window.removeEventListener("focus", onFocus);
     };
   }, [session?.user?.id, pathname]);
+
+  useEffect(() => {
+    if (!lastConnId) return;
+    let cancelled = false;
+    const loadCustomDashboards = () => {
+      getSidebarCustomDashboardsAction(lastConnId).then((res) => {
+        if (cancelled) return;
+        setCustomDashboards(res.dashboards ?? []);
+        setHasCustomDashboards(Boolean(res.hasCustomDashboards));
+      });
+    };
+
+    loadCustomDashboards();
+    const onCustomRefresh = () => loadCustomDashboards();
+    const onConnChanged = (event: Event) => {
+      const custom = event as CustomEvent<string>;
+      if (custom.detail) {
+        getSidebarCustomDashboardsAction(custom.detail).then((res) => {
+          if (cancelled) return;
+          setCustomDashboards(res.dashboards ?? []);
+          setHasCustomDashboards(Boolean(res.hasCustomDashboards));
+        });
+      }
+    };
+
+    window.addEventListener("datalens:custom-dashboards-updated", onCustomRefresh);
+    window.addEventListener("datalens:connections-updated", onCustomRefresh);
+    window.addEventListener("datalens:connection-changed", onConnChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("datalens:custom-dashboards-updated", onCustomRefresh);
+      window.removeEventListener("datalens:connections-updated", onCustomRefresh);
+      window.removeEventListener("datalens:connection-changed", onConnChanged);
+    };
+  }, [lastConnId, pathname, session?.user?.id]);
 
   const handleSwitchDatabase = (newConnId: string) => {
     if (!newConnId) return;
@@ -397,7 +442,11 @@ const DashboardLayout = ({
 
   const currentNavItem = rawNavGroups
     .flatMap((g) => g.items)
-    .find((item) => (item.exact ? pathname === item.base : pathname.startsWith(item.base)));
+    .find((item) =>
+      item.exact
+        ? pathname === item.base || (item.base === "/dashboard" && pathname.startsWith("/dashboard/custom"))
+        : pathname.startsWith(item.base)
+    );
   const isRouteBlocked = Boolean(
     allowedFeatureSet &&
       currentNavItem?.featureKey &&
@@ -539,6 +588,228 @@ const DashboardLayout = ({
                 <div className="w-6 my-1 h-px bg-border/50" />
               )}
               {group.items.map((item) => {
+                if (item.featureKey === "dashboard") {
+                  const isDashboardGroupActive =
+                    pathname === "/dashboard" || pathname.startsWith("/dashboard/custom");
+                  const isOwnerUser = activeConnection ? activeConnection.isOwner : true;
+                  const showOverviewLink = isOwnerUser || !hasCustomDashboards;
+                  const subDotColors = [
+                    "bg-emerald-500",
+                    "bg-blue-500",
+                    "bg-violet-500",
+                    "bg-amber-500",
+                    "bg-cyan-500",
+                    "bg-rose-500",
+                  ];
+
+                  if (!showLabels) {
+                    return (
+                      <Popover key={item.label}>
+                        <PopoverTrigger asChild>
+                          <button
+                            type="button"
+                            className={cn(
+                              "relative flex items-center justify-center w-9 h-8 rounded-lg transition-colors",
+                              isDashboardGroupActive
+                                ? "bg-secondary text-foreground font-medium"
+                                : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+                            )}
+                            aria-label="Dashboards"
+                          >
+                            <item.icon className="w-[15px] h-[15px]" />
+                            {customDashboards.length > 0 && (
+                              <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-primary" />
+                            )}
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          side="right"
+                          align="start"
+                          sideOffset={8}
+                          className="w-56 p-1.5 rounded-xl border border-border/80 bg-popover/95 backdrop-blur-xl shadow-xl"
+                        >
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Dashboards
+                          </div>
+                          <div className="space-y-0.5">
+                            {showOverviewLink && (
+                              <Link
+                                href="/dashboard"
+                                className={cn(
+                                  "flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors",
+                                  pathname === "/dashboard"
+                                    ? "bg-secondary text-foreground font-medium"
+                                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                                )}
+                              >
+                                <Sparkles className="w-3.5 h-3.5 text-primary" />
+                                <span>Overview</span>
+                              </Link>
+                            )}
+                            {customDashboards.map((cd, cdIdx) => {
+                              const href = `/dashboard/custom/${encodeURIComponent(cd.id)}`;
+                              const active = pathname === href;
+                              return (
+                                <Link
+                                  key={cd.id}
+                                  href={href}
+                                  className={cn(
+                                    "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors",
+                                    active
+                                      ? "bg-primary/12 text-foreground font-medium"
+                                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                                  )}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className={cn(
+                                        "w-1.5 h-1.5 rounded-full shrink-0",
+                                        subDotColors[cdIdx % subDotColors.length]
+                                      )}
+                                    />
+                                    <span className="truncate">{cd.groupName || cd.title}</span>
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground tabular-nums">
+                                    {cd.assignedTables.length}
+                                  </span>
+                                </Link>
+                              );
+                            })}
+                            {isOwnerUser && (
+                              <Link
+                                href={`/dashboard/custom?connectionId=${encodeURIComponent(lastConnId)}`}
+                                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-primary hover:bg-primary/10 transition-colors mt-1 border-t border-border/50 pt-1.5"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Create Custom</span>
+                              </Link>
+                            )}
+                          </div>
+                        </PopoverContent>
+                      </Popover>
+                    );
+                  }
+
+                  return (
+                    <div key={item.label} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDashboardMenuOpen((open) => !open)}
+                        aria-expanded={dashboardMenuOpen}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-all",
+                          isDashboardGroupActive || dashboardMenuOpen
+                            ? "bg-secondary/85 text-foreground font-medium shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+                        )}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <item.icon
+                            className={cn(
+                              "w-[15px] h-[15px] shrink-0",
+                              isDashboardGroupActive ? "text-foreground" : "text-muted-foreground/80"
+                            )}
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {customDashboards.length > 0 && (
+                            <span className="px-1.5 py-0.2 rounded-full bg-background/80 border border-border/60 text-[10px] font-medium text-muted-foreground tabular-nums">
+                              {customDashboards.length}
+                            </span>
+                          )}
+                          <ChevronDown
+                            className={cn(
+                              "w-3.5 h-3.5 text-muted-foreground/80 transition-transform duration-200",
+                              dashboardMenuOpen && "rotate-180"
+                            )}
+                          />
+                        </span>
+                      </button>
+
+                      {dashboardMenuOpen && (
+                        <div className="ml-3.5 pl-2.5 border-l border-border/60 space-y-0.5 py-0.5 animate-in fade-in-0 slide-in-from-top-1 duration-150">
+                          {showOverviewLink && (
+                            <Link
+                              href="/dashboard"
+                              className={cn(
+                                "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] transition-colors",
+                                pathname === "/dashboard"
+                                  ? "bg-primary/12 text-foreground font-medium"
+                                  : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+                              )}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={cn(
+                                    "w-1.5 h-1.5 rounded-full shrink-0",
+                                    pathname === "/dashboard"
+                                      ? "bg-primary"
+                                      : "bg-muted-foreground/40"
+                                  )}
+                                />
+                                <span className="truncate">Overview</span>
+                              </span>
+                            </Link>
+                          )}
+
+                          {customDashboards.map((cd, cdIdx) => {
+                            const href = `/dashboard/custom/${encodeURIComponent(cd.id)}`;
+                            const active = pathname === href;
+                            const dotClass = subDotColors[cdIdx % subDotColors.length];
+                            return (
+                              <Link
+                                key={cd.id}
+                                href={href}
+                                className={cn(
+                                  "group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] transition-colors",
+                                  active
+                                    ? "bg-primary/12 text-foreground font-medium"
+                                    : "text-muted-foreground hover:text-foreground hover:bg-secondary/50"
+                                )}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={cn(
+                                      "w-1.5 h-1.5 rounded-full shrink-0 transition-transform group-hover:scale-125",
+                                      dotClass
+                                    )}
+                                  />
+                                  <span className="truncate">{cd.groupName || cd.title}</span>
+                                </span>
+                                <span className="text-[10px] text-muted-foreground/75 tabular-nums shrink-0">
+                                  {cd.assignedTables.length}
+                                </span>
+                              </Link>
+                            );
+                          })}
+
+                          {!isOwnerUser && hasCustomDashboards && customDashboards.length === 0 && (
+                            <p className="px-2.5 py-1 text-[11px] text-muted-foreground/70">
+                              No group assigned
+                            </p>
+                          )}
+
+                          {isOwnerUser && (
+                            <Link
+                              href={`/dashboard/custom?connectionId=${encodeURIComponent(lastConnId)}`}
+                              className={cn(
+                                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors",
+                                pathname === "/dashboard/custom"
+                                  ? "bg-primary/15 text-primary"
+                                  : "text-primary/85 hover:text-primary hover:bg-primary/10"
+                              )}
+                            >
+                              <Plus className="w-3 h-3 shrink-0" />
+                              <span className="truncate">Create Custom</span>
+                            </Link>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 const isActive = item.exact
                   ? pathname === item.base
                   : pathname.startsWith(item.base);

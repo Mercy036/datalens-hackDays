@@ -5,6 +5,7 @@ import {
   auditLogs,
   connectionRoles,
   connections,
+  customDashboardMembers,
   workspaceMembers,
   workspaceMemberships,
 } from "../db/schema";
@@ -390,13 +391,22 @@ async function listAccessibleConnections(authUserId: string): Promise<SafeConnec
     .from(connections)
     .where(or(...filters));
 
-  const roleRows =
+  const [roleRows, customDashMemberRows] =
     joinedConnIds.length > 0
-      ? await db
-          .select()
-          .from(connectionRoles)
-          .where(inArray(connectionRoles.connectionId, joinedConnIds))
-      : [];
+      ? await Promise.all([
+          db
+            .select()
+            .from(connectionRoles)
+            .where(inArray(connectionRoles.connectionId, joinedConnIds)),
+          db
+            .select({
+              connectionId: customDashboardMembers.connectionId,
+              memberId: customDashboardMembers.memberId,
+            })
+            .from(customDashboardMembers)
+            .where(inArray(customDashboardMembers.connectionId, joinedConnIds)),
+        ])
+      : [[], []];
 
   const validFeatures = new Set<string>(ALL_SIDEBAR_FEATURE_KEYS);
 
@@ -421,11 +431,21 @@ async function listAccessibleConnections(authUserId: string): Promise<SafeConnec
             r.connectionId === row.id &&
             r.name.toLowerCase() === roleName.toLowerCase()
         );
-      const allowedFeatures = row.rbacEnabled
+      let allowedFeatures = row.rbacEnabled
         ? (Array.isArray(matchedRole?.allowedFeatures) ? matchedRole.allowedFeatures : []).filter(
             (f): f is SidebarFeatureKey => validFeatures.has(f)
           )
         : [...ALL_SIDEBAR_FEATURE_KEYS];
+
+      if (
+        row.rbacEnabled &&
+        !allowedFeatures.includes("dashboard") &&
+        customDashMemberRows.some(
+          (cd) => cd.connectionId === row.id && cd.memberId === stageMember.id
+        )
+      ) {
+        allowedFeatures = ["dashboard", ...allowedFeatures];
+      }
 
       return toSafeConnectionDTO(row, {
         isOwner: false,

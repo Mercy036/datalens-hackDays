@@ -335,7 +335,13 @@ function pickLabelColumn(table: TableNode): ColumnNode | null {
   );
 }
 
-function pickPrimaryBusinessTables(snapshot: DatabaseSnapshot): TableNode[] {
+function pickPrimaryBusinessTables(
+  snapshot: DatabaseSnapshot,
+  includeAllSelectedTables = false
+): TableNode[] {
+  if (includeAllSelectedTables) {
+    return [...snapshot.tables].sort((a, b) => (b.rowCount ?? 0) - (a.rowCount ?? 0));
+  }
   const nonInternal = snapshot.tables.filter(
     (t) =>
       t.type === "table" &&
@@ -345,6 +351,65 @@ function pickPrimaryBusinessTables(snapshot: DatabaseSnapshot): TableNode[] {
   );
   const pool = nonInternal.length > 0 ? nonInternal : snapshot.tables.filter((t) => t.type === "table");
   return [...pool].sort((a, b) => (b.rowCount ?? 0) - (a.rowCount ?? 0));
+}
+
+/**
+ * Filters a canonical DatabaseSnapshot strictly to a user-chosen subset of tables
+ * (for table-scoped custom dashboard groups like Labs, Inventory, Stock, Miscellaneous).
+ */
+export function buildScopedSnapshotForTables(
+  snapshot: DatabaseSnapshot,
+  selectedTableNames: string[]
+): DatabaseSnapshot {
+  const normalizedWanted = new Set(
+    selectedTableNames.map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+  const shortWanted = new Set(
+    selectedTableNames
+      .map((t) => {
+        const s = t.trim().toLowerCase();
+        return s.includes(".") ? s.split(".").pop()! : s;
+      })
+      .filter(Boolean)
+  );
+
+  const tables = snapshot.tables.filter((t) => {
+    const full = `${t.schema}.${t.name}`.toLowerCase();
+    const short = t.name.toLowerCase();
+    return normalizedWanted.has(full) || shortWanted.has(short);
+  });
+
+  const allowedFull = new Set(tables.map((t) => `${t.schema}.${t.name}`.toLowerCase()));
+  const allowedShort = new Set(tables.map((t) => t.name.toLowerCase()));
+
+  const relationships = snapshot.relationships.filter((r) => {
+    const srcMatch =
+      allowedFull.has(`${r.sourceSchema}.${r.sourceTable}`.toLowerCase()) ||
+      allowedShort.has(r.sourceTable.toLowerCase());
+    const tgtMatch =
+      allowedFull.has(`${r.targetSchema}.${r.targetTable}`.toLowerCase()) ||
+      allowedShort.has(r.targetTable.toLowerCase());
+    return srcMatch && tgtMatch;
+  });
+
+  return {
+    ...snapshot,
+    tables,
+    relationships,
+    stats: {
+      ...snapshot.stats,
+      tableCount: tables.filter((t) => t.type === "table").length,
+      viewCount: tables.filter((t) => t.type === "view").length,
+      columnCount: tables.reduce((acc, t) => acc + t.columns.length, 0),
+      relationshipCount: relationships.length,
+    },
+  };
+}
+
+export interface DeterministicDashboardOptions {
+  includeAllSelectedTables?: boolean;
+  customTitle?: string;
+  customDescription?: string;
 }
 
 /**
@@ -359,9 +424,15 @@ function pickPrimaryBusinessTables(snapshot: DatabaseSnapshot): TableNode[] {
  *  - Relationships & Correlations (Cross-table FK JOIN rankings, Scatter numeric correlations, Radar comparisons)
  *  - Non-PII Record Snapshots (Browseable previews for top tables)
  */
-export function buildDeterministicStarterDashboard(snapshot: DatabaseSnapshot): DashboardSpec {
+export function buildDeterministicStarterDashboard(
+  snapshot: DatabaseSnapshot,
+  options?: DeterministicDashboardOptions
+): DashboardSpec {
   const dialect = snapshot.dialect;
-  const businessTables = pickPrimaryBusinessTables(snapshot);
+  const businessTables = pickPrimaryBusinessTables(
+    snapshot,
+    Boolean(options?.includeAllSelectedTables)
+  );
   const tableByKey = new Map<string, TableNode>();
   for (const t of snapshot.tables) {
     tableByKey.set(`${t.schema}.${t.name}`.toLowerCase(), t);
@@ -526,6 +597,7 @@ export function buildDeterministicStarterDashboard(snapshot: DatabaseSnapshot): 
 
   // 1b. Core entity counts ONLY (exclude junction/lookup/history/title tables & measure-only tables)
   const coreEntityTables = businessTables.filter((t) => {
+    if (options?.includeAllSelectedTables) return true;
     if (isJunctionOrLookupTable(t)) return false;
     const nonKeyCols = t.columns.filter(
       (c) => !c.isPrimaryKey && !c.isForeignKey && !isTemporalType(c.dataType)
@@ -873,8 +945,12 @@ export function buildDeterministicStarterDashboard(snapshot: DatabaseSnapshot): 
   }
 
   return {
-    title: `${snapshot.databaseName || "Database"} Complete Intelligence`,
-    description: `Comprehensive auto-built dashboard with ${widgets.length} verified insights across ${businessTables.length} business tables and ${snapshot.stats.relationshipCount} relationships (Zero-Row Privacy Mode).`,
+    title:
+      options?.customTitle?.trim() ||
+      `${snapshot.databaseName || "Database"} Complete Intelligence`,
+    description:
+      options?.customDescription?.trim() ||
+      `Comprehensive auto-built dashboard with ${widgets.length} verified insights across ${businessTables.length} business tables and ${snapshot.stats.relationshipCount} relationships (Zero-Row Privacy Mode).`,
     generatedBy: "deterministic",
     generatorVersion: DASHBOARD_GENERATOR_VERSION,
     filters,

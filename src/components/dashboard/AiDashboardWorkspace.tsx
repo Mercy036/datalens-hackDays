@@ -112,6 +112,7 @@ export function AiDashboardWorkspace({
 }) {
   const [dashboards, setDashboards] = useState<SavedDashboardDTO[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [restrictedToCustomGroups, setRestrictedToCustomGroups] = useState(false);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
@@ -144,10 +145,12 @@ export function AiDashboardWorkspace({
       if (seq !== loadSeqRef.current) return;
       if (!res.success || !res.data) {
         setError(res.error || "Unable to load AI dashboard for this database.");
+        setRestrictedToCustomGroups(Boolean(res.restrictedToCustomGroups));
         setDashboards([]);
         setActiveId(null);
       } else {
         const list = res.all && res.all.length > 0 ? res.all : [res.data];
+        setRestrictedToCustomGroups(Boolean(res.restrictedToCustomGroups));
         setDashboards(list);
         setActiveId(res.data.id);
         setFilterValues({});
@@ -181,7 +184,9 @@ export function AiDashboardWorkspace({
 
     let cancelled = false;
     setBatchLoading(true);
-    executeDashboardWidgetsBatchAction(connectionId, activeDashboard.spec.widgets, filterValues)
+    executeDashboardWidgetsBatchAction(connectionId, activeDashboard.spec.widgets, filterValues, {
+      dashboardId: activeDashboard.id,
+    })
       .then((res) => {
         if (cancelled) return;
         setWidgetResults(res.results ?? {});
@@ -362,7 +367,37 @@ export function AiDashboardWorkspace({
 
   return (
     <div className="space-y-6">
-      {/* Apple-grade Prompt Builder Surface */}
+      {/* Apple-grade Prompt Builder Surface (hidden when member is restricted to custom dashboard groups) */}
+      {restrictedToCustomGroups ? (
+        activeDashboard && (
+          <div className="rounded-2xl border border-border/60 bg-card/60 px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-primary" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                  {activeDashboard.groupName || activeDashboard.title}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Assigned Custom Dashboard Group · RBAC Scoped Access
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              disabled={loading || !activeDashboard}
+              className="h-8 rounded-full text-xs gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh
+            </Button>
+          </div>
+        )
+      ) : (
       <div className="rounded-2xl border border-border/60 bg-card/60 backdrop-blur-xl p-5 sm:p-6 shadow-[0_4px_24px_-12px_rgba(0,0,0,0.08)] dark:shadow-[0_8px_32px_-12px_rgba(0,0,0,0.5)]">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-3">
@@ -555,6 +590,7 @@ export function AiDashboardWorkspace({
           </div>
         )}
       </div>
+      )}
 
       {/* Error banner */}
       {error && (
@@ -607,7 +643,7 @@ export function AiDashboardWorkspace({
                       <Cpu className={cn("w-3 h-3 shrink-0", isActive ? "text-sky-300" : "text-primary/80")} />
                     </ActionTooltip>
                   )}
-                  {!d.isDefault && (
+                  {!d.isDefault && !restrictedToCustomGroups && (
                     <ActionTooltip label="Delete this custom dashboard">
                       <button
                         type="button"

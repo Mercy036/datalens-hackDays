@@ -99,6 +99,9 @@ export type SavedDashboardDTO = {
   prompt: string | null;
   spec: DashboardSpec;
   isDefault: boolean;
+  isCustomGroup?: boolean;
+  groupName?: string | null;
+  assignedTables?: string[];
   createdAt: string;
   updatedAt: string;
 };

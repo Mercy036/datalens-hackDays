@@ -19,6 +19,7 @@ import {
   Network,
   Plus,
   LayoutDashboard,
+  LayoutGrid,
   Layers,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -235,47 +236,65 @@ export default function DashboardOverview() {
           />
 
           {/* Segmented Control */}
-          <div className="inline-flex items-center rounded-full border border-border/70 bg-card/60 p-1">
-            <ActionTooltip label="AI-built interactive charts, filters, and prompt builder for the active database">
-              <button
-                type="button"
-                onClick={() => setActiveTab("dashboard")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all",
-                  activeTab === "dashboard"
-                    ? "bg-foreground text-background shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <LayoutDashboard className="w-3.5 h-3.5" />
-                AI Dashboard
-              </button>
-            </ActionTooltip>
-            <ActionTooltip label="Connected sources, workspace metrics, and quick navigation">
-              <button
-                type="button"
-                onClick={() => setActiveTab("overview")}
-                className={cn(
-                  "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all",
-                  activeTab === "overview"
-                    ? "bg-foreground text-background shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                Workspace
-              </button>
-            </ActionTooltip>
-          </div>
+          {(activeConnection?.isOwner ?? true) && (
+            <div className="inline-flex items-center rounded-full border border-border/70 bg-card/60 p-1">
+              <ActionTooltip label="AI-built interactive charts, filters, and prompt builder for the active database">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("dashboard")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all",
+                    activeTab === "dashboard"
+                      ? "bg-foreground text-background shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  AI Dashboard
+                </button>
+              </ActionTooltip>
+              <ActionTooltip label="Connected sources, workspace metrics, and quick navigation">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("overview")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all",
+                    activeTab === "overview"
+                      ? "bg-foreground text-background shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  Workspace
+                </button>
+              </ActionTooltip>
+            </div>
+          )}
 
-          <ActionTooltip label="Attach a new local or cloud SQL database">
-            <Link href="/connect" className="shrink-0">
-              <Button size="sm" className="gap-1.5 rounded-full h-9 px-4">
-                <Plus className="w-3.5 h-3.5" />
-                Connect
-              </Button>
-            </Link>
-          </ActionTooltip>
+          {(activeConnection?.isOwner ?? true) && (
+            <ActionTooltip label="Group tables into custom dashboards (Labs, Inventory, Stock, etc.) with RBAC access">
+              <Link
+                href={`/dashboard/custom?connectionId=${encodeURIComponent(lastConnId || DEMO_ID)}`}
+                className="shrink-0"
+              >
+                <Button variant="outline" size="sm" className="gap-1.5 rounded-full h-9 px-4 border-primary/35 hover:border-primary/60 hover:bg-primary/10">
+                  <LayoutGrid className="w-3.5 h-3.5 text-primary" />
+                  Create Custom Dashboard
+                </Button>
+              </Link>
+            </ActionTooltip>
+          )}
+
+          {(activeConnection?.isOwner ?? true) && (
+            <ActionTooltip label="Attach a new local or cloud SQL database">
+              <Link href="/connect" className="shrink-0">
+                <Button size="sm" className="gap-1.5 rounded-full h-9 px-4">
+                  <Plus className="w-3.5 h-3.5" />
+                  Connect
+                </Button>
+              </Link>
+            </ActionTooltip>
+          )}
         </div>
       </div>
 

@@ -23,6 +23,15 @@ import {
 import { DEFAULT_RBAC_STAGES } from "@/src/lib/security/rbac";
 import { DepartmentRbacBoard } from "@/src/components/dashboard/DepartmentRbacBoard";
 import { RbacStageBuilder } from "@/src/components/dashboard/RbacStageBuilder";
+import { CustomDashboardRbacManager } from "@/src/components/dashboard/CustomDashboardRbacManager";
+import {
+  addMemberAndAssignCustomDashboardAction,
+  deleteCustomDashboardAction,
+  getCustomDashboardRbacMatrixAction,
+  updateCustomDashboardMembersAction,
+  type CustomDashboardGroupMatrixItem,
+  type CustomDashboardMemberSummary,
+} from "@/src/actions/customDashboards";
 import { authClient } from "@/src/components/landing/auth";
 import { Button } from "@/src/components/ui/button";
 import { Input } from "@/src/components/ui/input";
@@ -38,6 +47,7 @@ import {
   Crown,
   KeyRound,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   MessageSquare,
@@ -52,7 +62,7 @@ import {
   Users,
 } from "lucide-react";
 
-type TeamTab = "all_members" | "departments" | "rbac" | "comments" | "audit";
+type TeamTab = "all_members" | "departments" | "rbac" | "custom_dashboards" | "comments" | "audit";
 
 function getInitials(name?: string | null, email?: string | null): string {
   const src = (name || email || "U").trim();
@@ -177,6 +187,8 @@ export default function TeamCollaborationPage({
   const [rbacConfig, setRbacConfig] = useState<
     Awaited<ReturnType<typeof getRbacConfigAction>>["data"]
   >(undefined);
+  const [customDashboards, setCustomDashboards] = useState<CustomDashboardGroupMatrixItem[]>([]);
+  const [customDashMembers, setCustomDashMembers] = useState<CustomDashboardMemberSummary[]>([]);
 
   const [rbacEnabled, setRbacEnabled] = useState(false);
   const [rbacStages, setRbacStages] = useState<RbacStageInput[]>(() =>
@@ -198,20 +210,45 @@ export default function TeamCollaborationPage({
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [res, rbacRes] = await Promise.all([
+    const [res, rbacRes, customMatrixRes] = await Promise.all([
       getWorkspaceCollaborationAction(decodedId),
       getRbacConfigAction(decodedId),
+      getCustomDashboardRbacMatrixAction(decodedId),
     ]);
     if (res.success) setData(res.data);
+    if (customMatrixRes.success && customMatrixRes.data) {
+      setCustomDashboards(customMatrixRes.data.dashboards);
+      setCustomDashMembers(customMatrixRes.data.members);
+    } else {
+      setCustomDashboards([]);
+      setCustomDashMembers([]);
+    }
     if (rbacRes.success && rbacRes.data) {
       const cfg = rbacRes.data;
       setRbacConfig(cfg);
       setRbacEnabled(cfg.rbacEnabled);
 
+      const requestedTab =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("tab")
+          : null;
+
       if (!hasInitializedTab.current) {
         hasInitializedTab.current = true;
-        setTab(cfg.isOwner ? "all_members" : "comments");
-      } else if (!cfg.isOwner && (tab === "all_members" || tab === "departments" || tab === "rbac")) {
+        if (
+          cfg.isOwner &&
+          requestedTab === "custom_dashboards" &&
+          customMatrixRes.success &&
+          (customMatrixRes.data?.dashboards.length ?? 0) > 0
+        ) {
+          setTab("custom_dashboards");
+        } else {
+          setTab(cfg.isOwner ? "all_members" : "comments");
+        }
+      } else if (
+        !cfg.isOwner &&
+        (tab === "all_members" || tab === "departments" || tab === "rbac" || tab === "custom_dashboards")
+      ) {
         setTab("comments");
       }
 
@@ -341,6 +378,14 @@ export default function TeamCollaborationPage({
           icon: ShieldCheck,
         }
       );
+      if (customDashboards.length > 0) {
+        items.push({
+          id: "custom_dashboards",
+          label: "Custom Dashboards",
+          count: customDashboards.length,
+          icon: LayoutGrid,
+        });
+      }
     }
     items.push(
       {
@@ -357,7 +402,7 @@ export default function TeamCollaborationPage({
       }
     );
     return items;
-  }, [isOwner, totalTeamCount, rbacConfig?.stages.length, data?.comments.length, data?.audits.length]);
+  }, [isOwner, totalTeamCount, rbacConfig?.stages.length, rbacConfig?.departments.length, customDashboards.length, data?.comments.length, data?.audits.length]);
 
   const filteredComments = useMemo(() => {
     const list = data?.comments ?? [];
@@ -777,95 +822,193 @@ export default function TeamCollaborationPage({
             onGoToAllMembers={() => setTab("all_members")}
           />
         ) : tab === "rbac" && isOwner ? (
-          <div className="rounded-2xl border border-border/70 bg-card/70 p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-primary" />
-                  Stage-Based Role-Based Access Control (RBAC)
-                </h2>
-                <p className="text-xs text-muted-foreground mt-0.5 max-w-2xl">
-                  Define custom member stages (e.g. Member, Manager, Admin), select which sidebar features each stage sees, and add member emails. Updates apply live without breaking joined member connections.
-                </p>
+          <div className="space-y-5">
+            <div className="rounded-2xl border border-border/70 bg-card/70 p-5 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-primary" />
+                    Stage-Based Role-Based Access Control (RBAC)
+                  </h2>
+                  <p className="text-xs text-muted-foreground mt-0.5 max-w-2xl">
+                    Define custom member stages (e.g. Member, Manager, Admin), select which sidebar features each stage sees, and add member emails. Updates apply live without breaking joined member connections.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background text-xs font-semibold cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={rbacEnabled}
+                    onChange={(e) => setRbacEnabled(e.target.checked)}
+                  />
+                  Enable RBAC
+                </label>
               </div>
-              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-border bg-background text-xs font-semibold cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rbacEnabled}
-                  onChange={(e) => setRbacEnabled(e.target.checked)}
+
+              {rbacEnabled && rbacConfig?.joinSecret && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5" /> Connection Secret Key
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1"
+                        onClick={() => {
+                          if (rbacConfig.joinSecret) {
+                            navigator.clipboard.writeText(rbacConfig.joinSecret);
+                            toast.success("Secret Key copied.");
+                          }
+                        }}
+                      >
+                        <Copy className="w-3 h-3" /> Copy Key
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px] gap-1"
+                        disabled={regeneratingSecret}
+                        onClick={handleRegenerateSecret}
+                      >
+                        <RefreshCw className={cn("w-3 h-3", regeneratingSecret && "animate-spin")} />
+                        Rotate Key
+                      </Button>
+                    </div>
+                  </div>
+                  <code className="block w-full rounded-lg border border-emerald-500/20 bg-background px-3 py-2 text-xs font-mono break-all select-all">
+                    {rbacConfig.joinSecret}
+                  </code>
+                </div>
+              )}
+
+              {rbacEnabled && (
+                <RbacStageBuilder
+                  stages={rbacStages}
+                  onChange={setRbacStages}
+                  disabled={savingRbac}
                 />
-                Enable RBAC
-              </label>
+              )}
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/50">
+                <p className="text-[11px] text-muted-foreground">
+                  Joined teammates automatically keep their active connection when permissions change.
+                </p>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSaveRbac}
+                  disabled={savingRbac}
+                  className="h-9 px-4 gap-1.5 rounded-lg"
+                >
+                  {savingRbac ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  Save RBAC Settings
+                </Button>
+              </div>
             </div>
 
-            {rbacEnabled && rbacConfig?.joinSecret && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5" /> Connection Secret Key
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-[11px] gap-1"
-                      onClick={() => {
-                        if (rbacConfig.joinSecret) {
-                          navigator.clipboard.writeText(rbacConfig.joinSecret);
-                          toast.success("Secret Key copied.");
-                        }
-                      }}
-                    >
-                      <Copy className="w-3 h-3" /> Copy Key
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-[11px] gap-1"
-                      disabled={regeneratingSecret}
-                      onClick={handleRegenerateSecret}
-                    >
-                      <RefreshCw className={cn("w-3 h-3", regeneratingSecret && "animate-spin")} />
-                      Rotate Key
-                    </Button>
-                  </div>
-                </div>
-                <code className="block w-full rounded-lg border border-emerald-500/20 bg-background px-3 py-2 text-xs font-mono break-all select-all">
-                  {rbacConfig.joinSecret}
-                </code>
-              </div>
-            )}
-
-            {rbacEnabled && (
-              <RbacStageBuilder
-                stages={rbacStages}
-                onChange={setRbacStages}
-                disabled={savingRbac}
+            {customDashboards.length > 0 && (
+              <CustomDashboardRbacManager
+                connectionId={decodedId}
+                dashboards={customDashboards}
+                members={customDashMembers}
+                onUpdateMembers={async (dashboardId, memberIds) => {
+                  const res = await updateCustomDashboardMembersAction(
+                    decodedId,
+                    dashboardId,
+                    memberIds
+                  );
+                  if (!res.success) {
+                    toast.error(res.error || "Failed to update custom dashboard members.");
+                    return;
+                  }
+                  window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+                  window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+                  toast.success("Custom dashboard members updated.");
+                  await load();
+                }}
+                onAddEmailAndAssign={async (dashboardId, email) => {
+                  const res = await addMemberAndAssignCustomDashboardAction(
+                    decodedId,
+                    dashboardId,
+                    email
+                  );
+                  if (!res.success) {
+                    toast.error(res.error || "Failed to add member.");
+                    return false;
+                  }
+                  window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+                  window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+                  toast.success(`Added ${email} to custom dashboard.`);
+                  await load();
+                  return true;
+                }}
+                onDeleteDashboard={async (dashboardId) => {
+                  const res = await deleteCustomDashboardAction(decodedId, dashboardId);
+                  if (!res.success) {
+                    toast.error(res.error || "Failed to delete custom dashboard.");
+                    return;
+                  }
+                  window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+                  toast.success("Custom dashboard deleted.");
+                  await load();
+                }}
               />
             )}
-
-            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/50">
-              <p className="text-[11px] text-muted-foreground">
-                Joined teammates automatically keep their active connection when permissions change.
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                onClick={handleSaveRbac}
-                disabled={savingRbac}
-                className="h-9 px-4 gap-1.5 rounded-lg"
-              >
-                {savingRbac ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                Save RBAC Settings
-              </Button>
-            </div>
           </div>
+        ) : tab === "custom_dashboards" && isOwner ? (
+          <CustomDashboardRbacManager
+            connectionId={decodedId}
+            dashboards={customDashboards}
+            members={customDashMembers}
+            onUpdateMembers={async (dashboardId, memberIds) => {
+              const res = await updateCustomDashboardMembersAction(
+                decodedId,
+                dashboardId,
+                memberIds
+              );
+              if (!res.success) {
+                toast.error(res.error || "Failed to update custom dashboard members.");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+              toast.success("Custom dashboard members updated.");
+              await load();
+            }}
+            onAddEmailAndAssign={async (dashboardId, email) => {
+              const res = await addMemberAndAssignCustomDashboardAction(
+                decodedId,
+                dashboardId,
+                email
+              );
+              if (!res.success) {
+                toast.error(res.error || "Failed to add member.");
+                return false;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
+              window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+              toast.success(`Added ${email} to custom dashboard.`);
+              await load();
+              return true;
+            }}
+            onDeleteDashboard={async (dashboardId) => {
+              const res = await deleteCustomDashboardAction(decodedId, dashboardId);
+              if (!res.success) {
+                toast.error(res.error || "Failed to delete custom dashboard.");
+                return;
+              }
+              window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+              toast.success("Custom dashboard deleted.");
+              await load();
+            }}
+          />
         ) : tab === "comments" ? (
           <div className="space-y-4">
             <form

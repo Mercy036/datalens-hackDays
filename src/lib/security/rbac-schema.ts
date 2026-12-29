@@ -44,6 +44,22 @@ export async function ensureRbacSchema(): Promise<void> {
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "user_id" text REFERENCES "user"("id") ON DELETE SET NULL`);
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "joined_at" timestamp`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_workspace_members_user" ON "workspace_members" ("user_id")`);
+    await db.execute(sql`ALTER TABLE "ai_dashboards" ADD COLUMN IF NOT EXISTS "is_custom_group" boolean DEFAULT false NOT NULL`);
+    await db.execute(sql`ALTER TABLE "ai_dashboards" ADD COLUMN IF NOT EXISTS "group_name" text`);
+    await db.execute(sql`ALTER TABLE "ai_dashboards" ADD COLUMN IF NOT EXISTS "assigned_tables" jsonb DEFAULT '[]'::jsonb NOT NULL`);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "custom_dashboard_members" (
+        "id" text PRIMARY KEY NOT NULL,
+        "connection_id" text NOT NULL,
+        "dashboard_id" text NOT NULL REFERENCES "ai_dashboards"("id") ON DELETE CASCADE,
+        "member_id" text NOT NULL REFERENCES "workspace_members"("id") ON DELETE CASCADE,
+        "created_at" timestamp DEFAULT now() NOT NULL,
+        CONSTRAINT "unique_custom_dashboard_member" UNIQUE ("dashboard_id", "member_id")
+      )
+    `);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_custom_dash_members_conn" ON "custom_dashboard_members" ("connection_id")`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_custom_dash_members_dash" ON "custom_dashboard_members" ("dashboard_id")`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_custom_dash_members_member" ON "custom_dashboard_members" ("member_id")`);
     rbacSchemaEnsured = true;
   } catch (err) {
     console.warn("[RBAC] ensureRbacSchema warning:", err);
