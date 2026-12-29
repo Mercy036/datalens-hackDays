@@ -75,7 +75,6 @@ const GROUP_ACCENTS = [
 type DraftGroup = {
   id: string;
   name: string;
-  description: string;
   tables: string[];
 };
 
@@ -166,7 +165,7 @@ export function CustomDashboardBuilder({
 
   // Dashboard groups
   const [groups, setGroups] = useState<DraftGroup[]>([
-    { id: "group-1", name: "Labs", description: "", tables: [] },
+    { id: "group-1", name: "Labs", tables: [] },
   ]);
   const [activeGroupId, setActiveGroupId] = useState<string>("group-1");
   const [customGroupInput, setCustomGroupInput] = useState("");
@@ -234,7 +233,7 @@ export function CustomDashboardBuilder({
     } catch {
       // ignore
     }
-    setGroups([{ id: "group-1", name: "Labs", description: "", tables: [] }]);
+    setGroups([{ id: "group-1", name: "Labs", tables: [] }]);
     setActiveGroupId("group-1");
   };
 
@@ -282,7 +281,7 @@ export function CustomDashboardBuilder({
       return;
     }
     const newId = `group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setGroups((prev) => [...prev, { id: newId, name: clean, description: "", tables: [] }]);
+    setGroups((prev) => [...prev, { id: newId, name: clean, tables: [] }]);
     setActiveGroupId(newId);
   };
 
@@ -450,7 +449,6 @@ export function CustomDashboardBuilder({
         enableRbac: true,
         groups: readyGroups.map((g) => ({
           name: g.name.trim(),
-          description: g.description.trim() || undefined,
           tables: g.tables,
           memberIds: groupMembersMap[g.id] ?? [],
         })),
@@ -850,18 +848,6 @@ export function CustomDashboardBuilder({
                         )}
                       </div>
                     </div>
-
-                    <input
-                      type="text"
-                      value={group.description}
-                      onChange={(e) => updateGroup(group.id, { description: e.target.value })}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveGroupId(group.id);
-                      }}
-                      placeholder="Optional description (e.g. Lab operations & test metrics)…"
-                      className="w-full h-7 rounded-lg border border-border/50 bg-background/40 px-2.5 text-[11px] text-muted-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-primary/40"
-                    />
 
                     {/* Assigned Tables Drop Zone */}
                     <div
