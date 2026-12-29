@@ -8,15 +8,12 @@ import {
   ChevronUp,
   Gauge,
   GitFork,
-  Layers,
   LayoutGrid,
   Loader2,
   PieChart,
-  Plus,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Table2,
   Trash2,
@@ -102,7 +99,6 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
   const [error, setError] = useState<string | null>(null);
 
   const [dashboard, setDashboard] = useState<SavedDashboardDTO | null>(null);
-  const [connectionName, setConnectionName] = useState<string>("");
   const [isOwner, setIsOwner] = useState(false);
   const [assignedMemberCount, setAssignedMemberCount] = useState(0);
 
@@ -139,7 +135,6 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
       }
 
       setDashboard(res.dashboard);
-      setConnectionName(res.connectionName ?? "");
       setIsOwner(Boolean(res.isOwner));
       setAssignedMemberCount(res.assignedMemberIds?.length ?? 0);
       setFilterValues({});
@@ -382,32 +377,13 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
     <div className="space-y-6">
       {/* Custom Dashboard Header */}
       <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-card via-card/90 to-primary/[0.04] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-2 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[10.5px] font-semibold text-primary">
-              <Layers className="w-3 h-3" /> Custom Dashboard
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
-              <ShieldCheck className="w-3 h-3" /> RBAC Scoped
-            </span>
-            {connectionName && (
-              <span className="text-[11px] text-muted-foreground">{connectionName}</span>
-            )}
-            <span className="text-[11px] text-muted-foreground tabular-nums">
-              · {dashboard.spec.widgets.length} charts
-            </span>
-          </div>
-
+        <div className="space-y-2.5 min-w-0">
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight truncate">
             {dashboard.groupName || dashboard.title}
           </h1>
 
-          {dashboard.description && (
-            <p className="text-xs text-muted-foreground max-w-2xl">{dashboard.description}</p>
-          )}
-
           {assignedTables.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[10.5px] font-medium text-muted-foreground mr-0.5">
                 Tables:
               </span>
@@ -470,13 +446,6 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
                   </Button>
                 </Link>
               )}
-
-              <Link href={`/dashboard/custom?connectionId=${encodeURIComponent(dashboard.connectionId)}`}>
-                <Button size="sm" className="h-9 rounded-full gap-1.5 text-xs">
-                  <Plus className="w-3.5 h-3.5" />
-                  Create Custom
-                </Button>
-              </Link>
 
               <ActionTooltip label="Delete this custom dashboard">
                 <Button

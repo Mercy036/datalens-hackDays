@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -17,6 +18,7 @@ import "@xyflow/react/dist/style.css";
 import { useTheme } from "next-themes";
 import {
   AlertTriangle,
+  ArrowLeft,
   BarChart3,
   Bookmark,
   Check,
@@ -830,6 +832,14 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
       {/* Compact Full-Width Header with Click-to-Open Navigation Button */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-border/70 bg-secondary/60 hover:bg-secondary text-xs font-medium text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            title="Back to Dashboard"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </Link>
           {drawerOnly && (
             <Button
               type="button"
