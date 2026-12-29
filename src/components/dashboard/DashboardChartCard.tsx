@@ -38,9 +38,15 @@ import {
   ShieldCheck,
   Loader2,
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Check,
   Database,
+  EyeOff,
+  GripVertical,
+  Pin,
+  Trash2,
 } from "lucide-react";
 import {
   askAboutChartAction,
@@ -159,6 +165,22 @@ interface ChartQaMessage {
   content: string;
 }
 
+export interface ChartEditControls {
+  enabled: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
+  isDragOver?: boolean;
+  onMoveLeft: () => void;
+  onMoveRight: () => void;
+  onResizeSpan: (span: 1 | 2 | 3 | 4) => void;
+  onHide: () => void;
+  onRemove: () => void;
+  onDragStart: () => void;
+  onDragOver: (e: React.DragEvent) => void;
+  onDrop: () => void;
+  onDragEnd: () => void;
+}
+
 export const DashboardChartCard = React.memo(function DashboardChartCard({
   connectionId,
   widget,
@@ -166,6 +188,7 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
   filterSpecs,
   prefetched,
   batchLoading,
+  editControls,
 }: {
   connectionId: string;
   widget: DashboardWidgetSpec;
@@ -173,6 +196,7 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
   filterSpecs?: DashboardFilterSpec[];
   prefetched?: WidgetExecutionResult;
   batchLoading?: boolean;
+  editControls?: ChartEditControls;
 }) {
   const [rows, setRows] = useState<Record<string, unknown>[]>(prefetched?.rows ?? []);
   const [stats, setStats] = useState<ChartLocalStats | null>(prefetched?.stats ?? null);
@@ -662,11 +686,103 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
 
   return (
     <div
+      draggable={Boolean(editControls?.enabled)}
+      onDragStart={(e) => {
+        if (!editControls?.enabled) return;
+        e.dataTransfer.setData("text/datalens-widget", widget.id);
+        e.dataTransfer.effectAllowed = "move";
+        editControls.onDragStart();
+      }}
+      onDragOver={(e) => {
+        if (!editControls?.enabled) return;
+        editControls.onDragOver(e);
+      }}
+      onDrop={(e) => {
+        if (!editControls?.enabled) return;
+        e.preventDefault();
+        editControls.onDrop();
+      }}
+      onDragEnd={() => editControls?.onDragEnd()}
       className={cn(
-        "group relative flex flex-col rounded-2xl border border-border/60 bg-card/60 backdrop-blur-sm p-5 transition-all hover:border-border",
+        "group relative flex flex-col rounded-2xl border bg-card/60 backdrop-blur-sm p-5 transition-all",
+        editControls?.isDragOver
+          ? "border-primary ring-2 ring-primary/30 bg-primary/[0.04]"
+          : editControls?.enabled
+            ? "border-primary/35 hover:border-primary/60"
+            : "border-border/60 hover:border-border",
         SPAN_CLASS[widget.span] || "lg:col-span-2"
       )}
     >
+      {/* Owner Layout Edit Bar */}
+      {editControls?.enabled && (
+        <div className="mb-3 pb-2 border-b border-border/50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <span
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground cursor-grab active:cursor-grabbing pr-1"
+              title="Drag to reorder"
+            >
+              <GripVertical className="w-3.5 h-3.5" />
+            </span>
+            <button
+              type="button"
+              disabled={!editControls.canMoveLeft}
+              onClick={editControls.onMoveLeft}
+              title="Move earlier"
+              className="p-1 rounded-md border border-border/60 bg-background/70 text-muted-foreground hover:text-foreground disabled:opacity-35"
+            >
+              <ChevronLeft className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!editControls.canMoveRight}
+              onClick={editControls.onMoveRight}
+              title="Move later"
+              className="p-1 rounded-md border border-border/60 bg-background/70 text-muted-foreground hover:text-foreground disabled:opacity-35"
+            >
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <div className="inline-flex items-center rounded-md border border-border/60 bg-background/70 p-0.5 text-[10px]">
+              {([1, 2, 3, 4] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  onClick={() => editControls.onResizeSpan(sp)}
+                  title={`Span ${sp} of 4 columns`}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded font-medium tabular-nums transition-colors",
+                    widget.span === sp
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {sp}x
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={editControls.onHide}
+              title="Hide chart (can restore later)"
+              className="p-1 rounded-md border border-border/60 bg-background/70 text-muted-foreground hover:text-amber-500 transition-colors"
+            >
+              <EyeOff className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={editControls.onRemove}
+              title="Remove chart permanently"
+              className="p-1 rounded-md border border-border/60 bg-background/70 text-muted-foreground hover:text-destructive transition-colors"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="min-w-0">
@@ -674,6 +790,12 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
             <h3 className="text-sm font-semibold tracking-tight text-foreground truncate">
               {widget.title}
             </h3>
+            {widget.pinnedFromSql && (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-primary/12 text-primary border border-primary/25 text-[9.5px] font-medium shrink-0">
+                <Pin className="w-2.5 h-2.5" />
+                Pinned
+              </span>
+            )}
             {widget.reasoning && <InfoTip label={widget.reasoning} />}
           </div>
           {widget.subtitle && (

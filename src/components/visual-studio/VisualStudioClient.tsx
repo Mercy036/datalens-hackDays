@@ -40,6 +40,7 @@ import {
   Maximize2,
   Minus,
   PanelLeft,
+  Pin,
   Play,
   Plus,
   Redo2,
@@ -64,6 +65,12 @@ import {
   saveQuery,
   type SavedQuery,
 } from "@/src/actions/savedQueries";
+import {
+  getSidebarCustomDashboardsAction,
+  pinSavedQueryToCustomDashboardAction,
+  type SidebarCustomDashboardItem,
+} from "@/src/actions/customDashboards";
+import type { ChartType } from "@/src/lib/intelligence/dashboard-types";
 import { authClient } from "@/src/components/landing/auth";
 import {
   areTypesCompatible,
@@ -175,6 +182,18 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
   const [openDialogOpen, setOpenDialogOpen] = useState(false);
   const [saveTitle, setSaveTitle] = useState("");
   const [savingQuery, setSavingQuery] = useState(false);
+
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [pinDashboards, setPinDashboards] = useState<SidebarCustomDashboardItem[]>([]);
+  const [loadingPinDashboards, setLoadingPinDashboards] = useState(false);
+  const [pinTargetDashId, setPinTargetDashId] = useState("");
+  const [pinTitle, setPinTitle] = useState("");
+  const [pinSql, setPinSql] = useState("");
+  const [pinType, setPinType] = useState<ChartType>("table");
+  const [pinSpan, setPinSpan] = useState<1 | 2 | 3 | 4>(4);
+  const [pinXKey, setPinXKey] = useState("");
+  const [pinYKey, setPinYKey] = useState("");
+  const [pinningQuery, setPinningQuery] = useState(false);
 
   const canvasWrapRef = useRef<HTMLDivElement>(null);
 
@@ -764,6 +783,69 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
     setSavedQueries((p) => p.filter((x) => x.id !== id));
   };
 
+  const handleOpenPinDialog = async (preset?: { title: string; sql: string }) => {
+    const activeSql = (preset?.sql ?? (manualSql || compiled.previewSql)).trim();
+    if (!activeSql) {
+      toast.error("Write or build a SQL query first before pinning.");
+      return;
+    }
+    setPinSql(activeSql);
+    setPinTitle(preset?.title || saveTitle.trim() || "Custom SQL Metric");
+    if (resultCols.length >= 2) {
+      setPinXKey(resultCols[0]);
+      setPinYKey(resultCols[1]);
+    } else if (resultCols.length === 1) {
+      setPinXKey("");
+      setPinYKey(resultCols[0]);
+    } else {
+      setPinXKey("");
+      setPinYKey("");
+    }
+    setPinDialogOpen(true);
+    setLoadingPinDashboards(true);
+    const res = await getSidebarCustomDashboardsAction(connectionId);
+    setLoadingPinDashboards(false);
+    if (res.success && res.isOwner) {
+      setPinDashboards(res.dashboards);
+      if (res.dashboards[0]) {
+        setPinTargetDashId((prev) =>
+          prev && res.dashboards.some((d) => d.id === prev) ? prev : res.dashboards[0].id
+        );
+      }
+    } else {
+      setPinDashboards([]);
+    }
+  };
+
+  const handleConfirmPinToDashboard = async () => {
+    if (!pinTargetDashId) {
+      toast.error("Select a custom dashboard group.");
+      return;
+    }
+    setPinningQuery(true);
+    const res = await pinSavedQueryToCustomDashboardAction({
+      connectionId,
+      dashboardId: pinTargetDashId,
+      title: pinTitle.trim() || "Pinned SQL Widget",
+      sql: pinSql,
+      type: pinType,
+      span: pinSpan,
+      xKey: pinXKey.trim(),
+      yKey: pinYKey.trim(),
+    });
+    setPinningQuery(false);
+    if (!res.success) {
+      toast.error(res.error || "Failed to pin query.");
+      return;
+    }
+    const targetDash = pinDashboards.find((d) => d.id === pinTargetDashId);
+    window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
+    setPinDialogOpen(false);
+    toast.success(
+      `Pinned "${pinTitle.trim() || "Query"}" to ${targetDash?.groupName || targetDash?.title || "custom dashboard"}.`
+    );
+  };
+
   const handleAutoLayout = () => {
     const cols = Math.min(3, Math.max(2, Math.ceil(Math.sqrt(state.tables.length || 1))));
     pushState((p) => ({
@@ -916,6 +998,9 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
             </Button>
             <Button size="icon" variant="ghost" onClick={() => setSaveDialogOpen(true)} title="Save Query" className="h-8 w-8 text-muted-foreground hover:text-foreground">
               <Save className="w-3.5 h-3.5" />
+            </Button>
+            <Button size="icon" variant="ghost" onClick={() => handleOpenPinDialog()} title="Pin to Custom Dashboard" className="h-8 w-8 text-muted-foreground hover:text-primary">
+              <Pin className="w-3.5 h-3.5" />
             </Button>
           </div>
 
@@ -1548,6 +1633,17 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
                     <p className="text-xs font-medium truncate">{sq.title}</p>
                     <p className="text-[10.5px] font-mono text-muted-foreground truncate mt-0.5">{sq.sql}</p>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenDialogOpen(false);
+                      handleOpenPinDialog({ title: sq.title, sql: sq.sql });
+                    }}
+                    title="Pin to Custom Dashboard"
+                    className="text-muted-foreground hover:text-primary p-1"
+                  >
+                    <Pin className="w-3.5 h-3.5" />
+                  </button>
                   <button type="button" onClick={() => handleDeleteSavedQuery(sq.id)} className="text-muted-foreground hover:text-destructive p-1">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1555,6 +1651,141 @@ function VisualStudioInner({ connectionId }: { connectionId: string }) {
               ))
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Pin Query to Custom Dashboard Dialog */}
+      <Dialog open={pinDialogOpen} onOpenChange={setPinDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-sm">
+              <Pin className="w-4 h-4 text-primary" /> Pin Query to Custom Dashboard
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Add this SQL query as a live chart or table widget inside any custom dashboard group.
+            </DialogDescription>
+          </DialogHeader>
+
+          {loadingPinDashboards ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="w-4 h-4 animate-spin text-primary" />
+              Loading custom dashboards…
+            </div>
+          ) : pinDashboards.length === 0 ? (
+            <div className="py-6 text-center space-y-2.5">
+              <p className="text-xs text-muted-foreground">
+                No custom dashboards created for this connection yet.
+              </p>
+              <Link href={`/dashboard/custom?connectionId=${encodeURIComponent(connectionId)}`}>
+                <Button size="sm" variant="outline" className="rounded-full text-xs">
+                  Create Custom Dashboard First
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold">Custom Dashboard Group</label>
+                <select
+                  value={pinTargetDashId}
+                  onChange={(e) => setPinTargetDashId(e.target.value)}
+                  className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs"
+                >
+                  {pinDashboards.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.groupName || d.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold">Widget Title</label>
+                <Input
+                  value={pinTitle}
+                  onChange={(e) => setPinTitle(e.target.value)}
+                  placeholder="e.g. Top 10 Lab Requests"
+                  className="h-8 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">Visualization</label>
+                  <select
+                    value={pinType}
+                    onChange={(e) => {
+                      const t = e.target.value as ChartType;
+                      setPinType(t);
+                      setPinSpan(t === "kpi" ? 1 : t === "table" ? 4 : 2);
+                    }}
+                    className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs"
+                  >
+                    <option value="table">Table</option>
+                    <option value="kpi">KPI Card</option>
+                    <option value="bar">Bar Chart</option>
+                    <option value="line">Line Chart</option>
+                    <option value="area">Area Chart</option>
+                    <option value="pie">Pie Chart</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">Card Span</label>
+                  <select
+                    value={pinSpan}
+                    onChange={(e) => setPinSpan(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                    className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs"
+                  >
+                    <option value={1}>1x (1/4 width)</option>
+                    <option value={2}>2x (Half width)</option>
+                    <option value={3}>3x (3/4 width)</option>
+                    <option value={4}>4x (Full width)</option>
+                  </select>
+                </div>
+              </div>
+
+              {pinType !== "table" && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {pinType !== "kpi" && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-muted-foreground">X-Axis Column</label>
+                      <Input
+                        value={pinXKey}
+                        onChange={(e) => setPinXKey(e.target.value)}
+                        placeholder="Auto-detect"
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                  )}
+                  <div className={cn("space-y-1", pinType === "kpi" && "col-span-2")}>
+                    <label className="text-[11px] text-muted-foreground">Y-Axis / Value Column</label>
+                    <Input
+                      value={pinYKey}
+                      onChange={(e) => setPinYKey(e.target.value)}
+                      placeholder="Auto-detect"
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setPinDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleConfirmPinToDashboard}
+              disabled={pinningQuery || pinDashboards.length === 0 || !pinTargetDashId}
+              className="gap-1.5"
+            >
+              {pinningQuery ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pin className="w-3.5 h-3.5" />}
+              Pin Widget
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

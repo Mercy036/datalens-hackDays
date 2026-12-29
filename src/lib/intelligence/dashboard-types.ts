@@ -50,6 +50,8 @@ export const DashboardWidgetSchema = z.object({
   yKey2: z.string().optional(),
   format: ValueFormatSchema.optional().default("number"),
   reasoning: z.string().optional().default(""),
+  hidden: z.boolean().optional(),
+  pinnedFromSql: z.boolean().optional(),
   sourceTables: z.array(z.string()).default([]),
   filterColumns: z
     .array(

@@ -31,8 +31,15 @@ import {
 } from "@/src/lib/intelligence/dashboard-stats";
 import {
   DashboardSpecSchema,
+  DashboardWidgetSchema,
+  type ChartType,
+  type DashboardSection,
+  type DashboardWidgetSpec,
   type SavedDashboardDTO,
+  type ValueFormat,
 } from "@/src/lib/intelligence/dashboard-types";
+import { validateSqlAgainstSnapshot } from "@/src/lib/intelligence/sql-validator";
+import { validateHostedSchemaSql, validateReadOnlySql } from "@/src/lib/security/sql-safety";
 import type { SchemaExplorerSummary } from "@/src/lib/intelligence/dashboard-intent";
 import { applyRbacSetupForConnection } from "./rbac";
 
@@ -1317,6 +1324,224 @@ export async function rebuildCustomDashboardAction(
 
     revalidatePath(`/dashboard/custom/${existing.id}`);
     return { success: true, dashboard: toDTO(updated) };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+const DEFAULT_SECTION_BY_TYPE: Record<ChartType, DashboardSection> = {
+  kpi: "kpis",
+  area: "trends",
+  line: "trends",
+  composed: "trends",
+  pie: "breakdowns",
+  bar: "breakdowns",
+  scatter: "relationships",
+  radar: "relationships",
+  table: "snapshots",
+};
+
+/**
+ * Updates widget order, span sizes, hidden flags, or removals on a custom dashboard.
+ */
+export async function updateCustomDashboardWidgetsAction(
+  connectionId: string,
+  dashboardId: string,
+  widgets: DashboardWidgetSpec[]
+): Promise<{ success: boolean; dashboard?: SavedDashboardDTO; error?: string }> {
+  try {
+    await ensureRbacSchema();
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can edit dashboard charts." };
+    }
+
+    const [existing] = await db
+      .select()
+      .from(aiDashboards)
+      .where(
+        and(
+          eq(aiDashboards.id, dashboardId),
+          eq(aiDashboards.connectionId, resolved.id),
+          eq(aiDashboards.isCustomGroup, true)
+        )
+      )
+      .limit(1);
+
+    if (!existing) {
+      return { success: false, error: "Custom dashboard not found." };
+    }
+
+    if (!widgets || widgets.length === 0) {
+      return { success: false, error: "Keep at least one chart on the dashboard (or hide it instead)." };
+    }
+
+    const parsedSpec = DashboardSpecSchema.parse(existing.spec);
+    const parsedWidgets = DashboardWidgetSchema.array().min(1).parse(widgets);
+    const nextSpec = {
+      ...parsedSpec,
+      widgets: parsedWidgets,
+    };
+
+    const [updated] = await db
+      .update(aiDashboards)
+      .set({
+        spec: nextSpec,
+        updatedAt: new Date(),
+      })
+      .where(eq(aiDashboards.id, existing.id))
+      .returning();
+
+    const sessionUserId = resolved.userId ?? (await getCurrentSessionUserId());
+    if (sessionUserId) {
+      await invalidateConnectionCache(sessionUserId, resolved.id);
+    }
+    const members = await db
+      .select({ userId: workspaceMembers.userId })
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.connectionId, resolved.id));
+    for (const m of members) {
+      if (m.userId) await invalidateConnectionCache(m.userId, resolved.id);
+    }
+
+    revalidatePath(`/dashboard/custom/${existing.id}`);
+    revalidatePath("/dashboard");
+    return { success: true, dashboard: toDTO(updated) };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Pins a saved or active read-only SQL query from SQL Studio directly onto a custom dashboard group.
+ */
+export async function pinSavedQueryToCustomDashboardAction(input: {
+  connectionId: string;
+  dashboardId: string;
+  title: string;
+  sql: string;
+  type: ChartType;
+  span?: 1 | 2 | 3 | 4;
+  xKey?: string;
+  yKey?: string;
+  yKey2?: string;
+  format?: ValueFormat;
+  subtitle?: string;
+}): Promise<{
+  success: boolean;
+  dashboard?: SavedDashboardDTO;
+  widget?: DashboardWidgetSpec;
+  error?: string;
+}> {
+  try {
+    await ensureRbacSchema();
+    const resolved = await resolveAuthorizedConnection(input.connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can pin queries to custom dashboards." };
+    }
+
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) {
+      return { success: false, error: "Enter a title for the pinned widget." };
+    }
+
+    const validation = validateReadOnlySql(input.sql, resolved.dialect);
+    if (!validation.valid) {
+      return { success: false, error: `Blocked unsafe SQL: ${validation.reason}` };
+    }
+
+    if (resolved.hostedSchema) {
+      const schemaGuard = validateHostedSchemaSql(validation.normalizedSql, resolved.hostedSchema);
+      if (!schemaGuard.valid) {
+        return { success: false, error: `Blocked unsafe SQL: ${schemaGuard.reason}` };
+      }
+    }
+
+    let safeSql = validation.normalizedSql;
+    let referencedTables: string[] = [];
+    const snapshot = await loadSnapshotForAgent(resolved);
+    if (snapshot) {
+      const snapCheck = validateSqlAgainstSnapshot(safeSql, snapshot, resolved.dialect, 250);
+      if (!snapCheck.valid) {
+        return { success: false, error: snapCheck.errors.join(" ") };
+      }
+      safeSql = snapCheck.safeSql;
+      referencedTables = snapCheck.referencedTables;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(aiDashboards)
+      .where(
+        and(
+          eq(aiDashboards.id, input.dashboardId),
+          eq(aiDashboards.connectionId, resolved.id),
+          eq(aiDashboards.isCustomGroup, true)
+        )
+      )
+      .limit(1);
+
+    if (!existing) {
+      return { success: false, error: "Target custom dashboard not found." };
+    }
+
+    const parsedSpec = DashboardSpecSchema.parse(existing.spec);
+    const defaultSpan: 1 | 2 | 3 | 4 =
+      input.type === "kpi" ? 1 : input.type === "table" ? 4 : 2;
+
+    const newWidget: DashboardWidgetSpec = DashboardWidgetSchema.parse({
+      id: `pinned-${crypto.randomUUID().slice(0, 8)}`,
+      type: input.type,
+      section: DEFAULT_SECTION_BY_TYPE[input.type],
+      title: cleanTitle,
+      subtitle: input.subtitle?.trim() || "Pinned from SQL Studio",
+      span: input.span ?? defaultSpan,
+      sql: safeSql,
+      xKey: input.xKey?.trim() ?? "",
+      yKey: input.yKey?.trim() ?? (input.type === "kpi" ? "value" : ""),
+      yKey2: input.yKey2?.trim() || undefined,
+      format: input.format ?? (input.type === "kpi" ? "compact" : "number"),
+      reasoning: "Pinned custom query from Visual SQL Studio",
+      pinnedFromSql: true,
+      sourceTables: referencedTables,
+      filterColumns: [],
+    });
+
+    const nextSpec = {
+      ...parsedSpec,
+      widgets: [...parsedSpec.widgets, newWidget],
+    };
+
+    const [updated] = await db
+      .update(aiDashboards)
+      .set({
+        spec: nextSpec,
+        updatedAt: new Date(),
+      })
+      .where(eq(aiDashboards.id, existing.id))
+      .returning();
+
+    const sessionUserId = resolved.userId ?? (await getCurrentSessionUserId());
+    if (sessionUserId) {
+      await invalidateConnectionCache(sessionUserId, resolved.id);
+    }
+    const members = await db
+      .select({ userId: workspaceMembers.userId })
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.connectionId, resolved.id));
+    for (const m of members) {
+      if (m.userId) await invalidateConnectionCache(m.userId, resolved.id);
+    }
+
+    revalidatePath(`/dashboard/custom/${existing.id}`);
+    revalidatePath("/dashboard");
+    return { success: true, dashboard: toDTO(updated), widget: newWidget };
   } catch (err: unknown) {
     return {
       success: false,
