@@ -5,53 +5,53 @@ import Link from "next/link";
 
 const footerLinks = {
   Product: [
-    { label: "Features", href: "#features" },
-    { label: "Showcase", href: "#showcase" },
-    { label: "Integrations", href: "#integrations" },
+    { label: "Workbench", href: "#workbench" },
+    { label: "Semantics & Metrics", href: "#semantics" },
+    { label: "Zero-Row Privacy", href: "#privacy" },
+    { label: "Onboarding", href: "#onboarding" },
+    { label: "Developers & MCP", href: "#developers" },
+    { label: "FAQ", href: "#faq" },
   ],
-  Platform: [
-    { label: "Dashboard", href: "/dashboard" },
+  Workspace: [
+    { label: "AI Dashboard", href: "/dashboard" },
+    { label: "SQL Studio", href: "/dashboard/visual-studio" },
     { label: "Connect DB", href: "/connect" },
-    { label: "How It Works", href: "#how-it-works" },
   ],
-  Resources: [
-    { label: "MCP Setup", href: "#integrations" },
+  Governance: [
     { label: "Quality Audit", href: "/dashboard/quality" },
     { label: "Data Lineage", href: "/dashboard/lineage" },
+    { label: "Impact Simulator", href: "/dashboard/impact" },
   ],
 };
 
 const LandingFooter = () => (
-  <footer className="border-t border-border py-16">
-    <div className="container mx-auto px-6">
-      <div className="grid md:grid-cols-4 gap-8">
-        <div>
-          <Link
-            href="/"
-            className="flex items-center gap-2 font-semibold text-sm mb-3"
-          >
-            <Database className="w-4 h-4 text-primary" />
+  <footer className="border-t border-border/70 py-14">
+    <div className="mx-auto max-w-7xl px-6">
+      <div className="grid gap-10 md:grid-cols-4">
+        <div className="space-y-3">
+          <Link href="/" className="inline-flex items-center gap-2 font-semibold text-sm">
+            <Database className="w-4 h-4 text-emerald-500" />
             DataLens AI
           </Link>
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            AI-powered data documentation, quality audits, and schema intelligence for modern teams.
+          <p className="text-xs text-muted-foreground leading-relaxed max-w-xs">
+            Zero-Row Privacy database intelligence platform. Turn schemas into dashboards, visual SQL, and answers without exposing raw rows.
           </p>
         </div>
 
         {Object.entries(footerLinks).map(([cat, items]) => (
           <div key={cat}>
-            <h4 className="text-xs font-semibold uppercase tracking-widest text-muted-foreground mb-4">
+            <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-3.5">
               {cat}
             </h4>
             <ul className="space-y-2">
               {items.map((l) => (
                 <li key={l.label}>
-                  <a
+                  <Link
                     href={l.href}
                     className="text-sm text-muted-foreground hover:text-foreground transition-colors"
                   >
                     {l.label}
-                  </a>
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -59,8 +59,9 @@ const LandingFooter = () => (
         ))}
       </div>
 
-      <div className="mt-12 pt-8 border-t border-border text-center text-xs text-muted-foreground">
-        © {new Date().getFullYear()} DataLens AI
+      <div className="mt-12 pt-6 border-t border-border/50 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>© {new Date().getFullYear()} DataLens AI</span>
+        <span className="font-mono text-[11px]">v2.3.0 · Zero-Row Privacy</span>
       </div>
     </div>
   </footer>

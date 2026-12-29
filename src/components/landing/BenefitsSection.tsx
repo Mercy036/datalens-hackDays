@@ -1,63 +1,72 @@
 "use client";
 
-import { CheckCircle2, Globe2, Lock, ShieldCheck } from "lucide-react";
-import { motion } from "framer-motion";
+import { User, Database, TrendingUp, CheckCircle2 } from "lucide-react";
 
-const benefits = [
+const AUDIENCES = [
   {
-    icon: ShieldCheck,
-    title: "Zero-Row Privacy",
-    desc: "AI only ever sees schema metadata and user-approved context — raw database rows never leave your network to an LLM.",
+    icon: User,
+    title: "For users",
+    desc: "Plain-English dashboards and answers, no SQL required.",
+    points: ["Ask in plain English", "Filter live across widgets", "Question any chart via summary stats"],
   },
   {
-    icon: CheckCircle2,
-    title: "Human-Verified AI",
-    desc: "Every inferred description, domain, and join distinguishes verified facts from AI interpretations.",
+    icon: Database,
+    title: "For data teams",
+    desc: "Documentation, governance, and SQL tools in one place.",
+    points: ["Shared glossary and Metric Registry", "Lineage, EXPLAIN & impact simulation", "Department RBAC & audit trail"],
   },
   {
-    icon: Globe2,
-    title: "Cloud & Local Hybrid",
-    desc: "Connect Neon, RDS, or Snowflake directly — or scan local MySQL/Postgres with the zero-tunnel HTTPS Bridge or .sql upload.",
-  },
-  {
-    icon: Lock,
-    title: "Read-Only & Encrypted",
-    desc: "Credentials encrypted at rest with AES-256-GCM, AST-validated read-only SQL, timeouts, and row limits enforced server-side.",
+    icon: TrendingUp,
+    title: "For leaders & security",
+    desc: "A working product with privacy and human review at its core.",
+    points: ["Zero-row boundary tested in CI", "Human approval before generation", "Built for team & enterprise scale"],
   },
 ];
 
-const BenefitsSection = () => (
-  <section className="py-24 border-t border-border/50 bg-slate-50 dark:bg-muted/20">
-    <div className="container mx-auto px-6">
-      <motion.h2
-        initial={{ opacity: 0, y: 16 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true }}
-        className="text-3xl md:text-4xl font-bold tracking-tight text-center mb-16"
-      >
-        Built for trust &amp; real databases.
-      </motion.h2>
+export default function BenefitsSection() {
+  return (
+    <section id="why" className="py-20 sm:py-24 border-b border-border/60">
+      <div className="mx-auto max-w-7xl px-6 space-y-12">
+        <div className="max-w-2xl space-y-3">
+          <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            Why DataLens
+          </span>
+          <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight text-foreground">
+            Value for everyone at the table
+          </h2>
+          <p className="text-muted-foreground text-base">
+            One platform designed around how teams actually explore, govern, and protect production databases.
+          </p>
+        </div>
 
-      <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-8 max-w-5xl mx-auto">
-        {benefits.map((b, i) => (
-          <motion.div
-            key={b.title}
-            initial={{ opacity: 0, y: 12 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: i * 0.08 }}
-            className="text-center p-6 rounded-2xl border border-border/50 bg-card/50 hover:border-primary/25 transition-colors"
-          >
-            <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center mx-auto mb-4">
-              <b.icon className="w-5 h-5 text-primary" />
+        <div className="grid gap-5 md:grid-cols-3">
+          {AUDIENCES.map(({ icon: Icon, title, desc, points }) => (
+            <div
+              key={title}
+              className="rounded-2xl border border-border/70 bg-card/55 p-7 space-y-6 flex flex-col justify-between"
+            >
+              <div className="space-y-4">
+                <span className="flex h-12 w-12 items-center justify-center rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-500">
+                  <Icon className="w-5 h-5" />
+                </span>
+                <div className="space-y-1.5">
+                  <h3 className="text-xl font-semibold tracking-tight text-foreground">{title}</h3>
+                  <p className="text-sm text-muted-foreground leading-relaxed">{desc}</p>
+                </div>
+              </div>
+
+              <ul className="space-y-2.5 pt-4 border-t border-border/50">
+                {points.map((p) => (
+                  <li key={p} className="flex items-center gap-2.5 text-sm text-foreground/90">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <span>{p}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
-            <h3 className="font-semibold text-sm mb-1.5">{b.title}</h3>
-            <p className="text-xs text-muted-foreground leading-relaxed">{b.desc}</p>
-          </motion.div>
-        ))}
+          ))}
+        </div>
       </div>
-    </div>
-  </section>
-);
-
-export default BenefitsSection;
+    </section>
+  );
+}

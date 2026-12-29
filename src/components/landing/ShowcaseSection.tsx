@@ -1,317 +1,298 @@
 "use client";
 
-import { motion } from "framer-motion";
 import {
+  Gauge,
   BarChart3,
-  BookOpen,
-  FileDown,
-  GitBranch,
-  MessageSquare,
-  Network,
-  Sparkles,
-  Workflow,
+  LineChart,
+  AreaChart,
+  PieChart,
+  ScatterChart,
+  Radar,
+  Activity,
+  Table2,
+  MousePointerClick,
+  Wand2,
+  Undo2,
+  Download,
+  MessageCircleQuestion,
+  Bot,
+  ArrowDown,
+  ShieldCheck,
 } from "lucide-react";
 
-const showcases = [
-  {
-    id: "quality",
-    tag: "Data Quality",
-    icon: BarChart3,
-    title: "Health scores & structural audits",
-    desc: "Get a dynamic database grade, data-type breakdown charts, and an issues log with remediation tips — missing keys, naming issues, and constraint gaps flagged automatically.",
-    accent: "from-amber-500/20 to-orange-500/10",
-    border: "border-amber-500/20",
-    iconColor: "text-amber-500",
-    preview: (
-      <div className="space-y-4">
-        <div className="flex items-center gap-6">
-          <div className="relative w-24 h-24 shrink-0">
-            <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-              <circle cx="50" cy="50" r="42" fill="none" stroke="hsl(var(--border))" strokeWidth="8" />
-              <circle
-                cx="50" cy="50" r="42" fill="none"
-                stroke="hsl(var(--primary))" strokeWidth="8"
-                strokeDasharray="220 264" strokeLinecap="round"
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-2xl font-bold text-white">B+</span>
-              <span className="text-[9px] text-zinc-500 uppercase tracking-wider">Grade</span>
+const INSIGHT_BREAKDOWN = [
+  { label: "Relationships", count: 7, pct: 100 },
+  { label: "Trends", count: 6, pct: 86 },
+  { label: "Key metrics", count: 4, pct: 57 },
+  { label: "Distributions", count: 3, pct: 43 },
+  { label: "Record snapshots", count: 3, pct: 43 },
+];
+
+const CHART_TYPES = [
+  { icon: Gauge, label: "KPI" },
+  { icon: BarChart3, label: "Bar" },
+  { icon: LineChart, label: "Line" },
+  { icon: AreaChart, label: "Area" },
+  { icon: PieChart, label: "Pie" },
+  { icon: ScatterChart, label: "Scatter" },
+  { icon: Radar, label: "Radar" },
+  { icon: Activity, label: "Composed" },
+  { icon: Table2, label: "Table" },
+];
+
+const STUDIO_FEATURES = [
+  { icon: MousePointerClick, title: "Drag and drop", desc: "Tables, columns, and joins" },
+  { icon: Wand2, title: "AI Diagram Builder", desc: "English to a ready diagram" },
+  { icon: Undo2, title: "Undo and save", desc: "Reopen queries later" },
+  { icon: Download, title: "Results", desc: "Charts and CSV export" },
+];
+
+const RETRIEVAL_STEPS = [
+  { label: "Reciprocal Rank Fusion", desc: "Merges vector & keyword rankings", accent: false },
+  { label: "1-hop foreign key expansion", desc: "Pulls in related joined tables", accent: false },
+  { label: "Gemini 2.5 Flash", desc: "Streams the grounded answer", accent: true },
+];
+
+export default function ShowcaseSection() {
+  return (
+    <section id="showcase" className="py-20 sm:py-24 border-b border-border/60">
+      <div className="mx-auto max-w-7xl px-6 space-y-20">
+        {/* Part 1: 23 insights + 9 chart types (PDF Page 9) */}
+        <div className="space-y-10">
+          <div className="max-w-2xl space-y-3">
+            <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              AI Dashboards
+            </span>
+            <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight text-foreground">
+              23 insights from one sample database
+            </h2>
+            <p className="text-muted-foreground text-base">
+              Real section counts on the sample employee database — with 5 live parameterized filters bound cleanly across matching widgets.
+            </p>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Horizontal bar chart */}
+            <div className="lg:col-span-6 rounded-2xl border border-border/70 bg-card/60 p-6 space-y-5 flex flex-col justify-center">
+              {INSIGHT_BREAKDOWN.map((row) => (
+                <div key={row.label} className="grid grid-cols-12 items-center gap-3">
+                  <span className="col-span-4 text-xs sm:text-sm text-foreground/90 font-medium truncate">
+                    {row.label}
+                  </span>
+                  <div className="col-span-7 h-7 rounded-md bg-secondary/40 overflow-hidden">
+                    <div
+                      className="h-full rounded-r-md bg-emerald-500/85 transition-all"
+                      style={{ width: `${row.pct}%` }}
+                    />
+                  </div>
+                  <span className="col-span-1 text-right text-sm font-semibold tabular-nums text-foreground">
+                    {row.count}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* 9 chart types */}
+            <div className="lg:col-span-6 space-y-4">
+              <p className="text-sm font-semibold text-foreground">
+                9 chart tools the AI Dashboard Architect can pick
+              </p>
+              <div className="grid grid-cols-3 gap-3">
+                {CHART_TYPES.map(({ icon: Icon, label }) => (
+                  <div
+                    key={label}
+                    className="rounded-xl border border-border/70 bg-card/60 p-4 flex flex-col items-center justify-center gap-2 hover:border-emerald-500/40 transition-colors"
+                  >
+                    <Icon className="w-5 h-5 text-emerald-500" />
+                    <span className="text-xs font-medium text-foreground">{label}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/[0.06] px-4 py-3 flex items-center gap-3 text-xs sm:text-sm text-foreground/90">
+                <MessageCircleQuestion className="w-4.5 h-4.5 text-emerald-500 shrink-0" />
+                <span>
+                  <strong>&ldquo;Ask this Chart&rdquo;:</strong> follow-up Q&amp;A on any widget using local aggregate stats only.
+                </span>
+              </div>
             </div>
           </div>
-          <div className="flex-1 space-y-2">
-            {[
-              { label: "String", pct: 42, color: "bg-blue-500" },
-              { label: "Numeric", pct: 31, color: "bg-emerald-500" },
-              { label: "Temporal", pct: 18, color: "bg-amber-500" },
-              { label: "Other", pct: 9, color: "bg-zinc-600" },
-            ].map((t) => (
-              <div key={t.label} className="flex items-center gap-2">
-                <span className="text-[10px] text-zinc-500 w-14">{t.label}</span>
-                <div className="flex-1 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
-                  <div className={`h-full rounded-full ${t.color}`} style={{ width: `${t.pct}%` }} />
+        </div>
+
+        {/* Part 2: SQL Studio (PDF Page 10) */}
+        <div id="sql-studio" className="space-y-10 pt-10 border-t border-border/50">
+          <div className="max-w-2xl space-y-3">
+            <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              SQL Studio
+            </span>
+            <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight text-foreground">
+              Draw the query, or just describe it
+            </h2>
+            <p className="text-muted-foreground text-base">
+              Visual FK joins, generated SQL, paginated results, and inline charts on one unified screen.
+            </p>
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Diagram illustration */}
+            <div className="lg:col-span-7 rounded-2xl border border-border/70 bg-card/60 p-6 flex items-center justify-center relative overflow-hidden">
+              <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-4 w-full">
+                {[
+                  {
+                    name: "departments",
+                    cols: ["dept_no (PK)", "dept_name"],
+                  },
+                  {
+                    name: "dept_emp",
+                    cols: ["emp_no (FK)", "dept_no (FK)", "from_date"],
+                  },
+                  {
+                    name: "salaries",
+                    cols: ["emp_no (FK)", "salary", "from_date"],
+                  },
+                ].map((tbl, idx) => (
+                  <div
+                    key={tbl.name}
+                    className={`rounded-xl border border-emerald-500/45 bg-background/90 p-3.5 space-y-2 ${
+                      idx === 1 ? "sm:translate-y-4" : idx === 2 ? "sm:-translate-y-2" : ""
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-emerald-500 border-b border-border/60 pb-1.5">
+                      {tbl.name}
+                    </p>
+                    <div className="space-y-1 font-mono text-[11px] text-foreground/85">
+                      {tbl.cols.map((c) => (
+                        <p key={c}>{c}</p>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <span className="absolute bottom-3 left-4 text-[10px] text-muted-foreground/70">
+                Visual FK Canvas illustration
+              </span>
+            </div>
+
+            {/* Generated SQL panel */}
+            <div className="lg:col-span-5 rounded-2xl border border-border/70 bg-card/60 p-6 flex flex-col justify-center">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mb-3">
+                Generated SQL
+              </p>
+              <pre className="rounded-xl border border-border/60 bg-background/85 p-4 font-mono text-xs leading-relaxed overflow-x-auto text-foreground/90">
+                <code>
+                  <span className="text-emerald-500 font-semibold">SELECT</span> d.dept_name,{"\n"}
+                  {"  "}<span className="text-emerald-500 font-semibold">AVG</span>(s.salary) AS avg_salary{"\n"}
+                  <span className="text-emerald-500 font-semibold">FROM</span> departments d{"\n"}
+                  <span className="text-emerald-500 font-semibold">JOIN</span> dept_emp de{"\n"}
+                  {"  "}<span className="text-emerald-500 font-semibold">ON</span> de.dept_no = d.dept_no{"\n"}
+                  <span className="text-emerald-500 font-semibold">JOIN</span> salaries s{"\n"}
+                  {"  "}<span className="text-emerald-500 font-semibold">ON</span> s.emp_no = de.emp_no{"\n"}
+                  <span className="text-emerald-500 font-semibold">GROUP BY</span> d.dept_name{"\n"}
+                  <span className="text-emerald-500 font-semibold">LIMIT</span> 100;
+                </code>
+              </pre>
+            </div>
+          </div>
+
+          <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+            {STUDIO_FEATURES.map(({ icon: Icon, title, desc }) => (
+              <div
+                key={title}
+                className="flex items-center gap-3 rounded-xl border border-border/70 bg-card/55 px-4 py-3.5"
+              >
+                <Icon className="w-4.5 h-4.5 text-emerald-500 shrink-0" />
+                <div>
+                  <p className="text-xs font-semibold text-foreground">{title}</p>
+                  <p className="text-[11px] text-muted-foreground">{desc}</p>
                 </div>
-                <span className="text-[10px] text-zinc-400 w-6">{t.pct}%</span>
               </div>
             ))}
           </div>
         </div>
-        <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 flex items-start gap-2">
-          <span className="text-amber-500 text-xs mt-0.5">⚠</span>
-          <div>
-            <p className="text-xs font-medium text-amber-200">3 tables missing primary keys</p>
-            <p className="text-[10px] text-zinc-500 mt-0.5">Add PK constraints to improve integrity score</p>
-          </div>
-        </div>
-      </div>
-    ),
-  },
-  {
-    id: "manual",
-    tag: "Reference Manual",
-    icon: BookOpen,
-    title: "Widescreen documentation portal",
-    desc: "Fullscreen reference manual with interactive entity network graphs, live table search, and book-style markdown — shareable at a dedicated document URL.",
-    accent: "from-blue-500/20 to-cyan-500/10",
-    border: "border-blue-500/20",
-    iconColor: "text-blue-400",
-    preview: (
-      <div className="flex gap-3 h-full min-h-[160px]">
-        <div className="w-28 shrink-0 rounded-lg border border-white/10 bg-zinc-900/80 p-2 space-y-1.5">
-          <div className="h-5 rounded bg-zinc-800 px-2 flex items-center">
-            <span className="text-[8px] text-zinc-500">Search tables…</span>
-          </div>
-          {["customers", "orders", "products"].map((t, i) => (
-            <div
-              key={t}
-              className={`text-[9px] px-2 py-1 rounded font-mono ${i === 0 ? "bg-primary/20 text-primary" : "text-zinc-500"}`}
-            >
-              {t}
-            </div>
-          ))}
-        </div>
-        <div className="flex-1 rounded-lg border border-white/10 bg-zinc-900/60 p-3 space-y-2">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">customers</p>
-          <div className="h-px bg-white/10" />
-          {["id · uuid · PK", "email · varchar", "created_at · timestamp"].map((col) => (
-            <p key={col} className="text-[9px] font-mono text-zinc-400">{col}</p>
-          ))}
-          <div className="mt-2 flex justify-center">
-            <svg viewBox="0 0 120 60" className="w-full max-w-[120px] opacity-60">
-              <circle cx="30" cy="30" r="12" fill="none" stroke="hsl(var(--primary))" strokeWidth="1.5" />
-              <circle cx="90" cy="30" r="12" fill="none" stroke="#60a5fa" strokeWidth="1.5" />
-              <line x1="42" y1="30" x2="78" y2="30" stroke="hsl(var(--muted-foreground))" strokeWidth="1" strokeDasharray="3 2" />
-              <text x="30" y="33" textAnchor="middle" fill="hsl(var(--muted-foreground))" fontSize="6">cust</text>
-              <text x="90" y="33" textAnchor="middle" fill="hsl(var(--muted-foreground))" fontSize="6">ord</text>
-            </svg>
-          </div>
-        </div>
-      </div>
-    ),
-  },
-  {
-    id: "ai",
-    tag: "AI Powered",
-    icon: MessageSquare,
-    title: "Hybrid RAG chat & inline SQL",
-    desc: "Ask plain-English questions using pgvector + BM25 + RRF retrieval. Read-only SQL executes directly in the chat — zero raw rows ever reach the LLM.",
-    accent: "from-emerald-500/20 to-teal-500/10",
-    border: "border-emerald-500/20",
-    iconColor: "text-emerald-400",
-    preview: (
-      <div className="space-y-3">
-        <div className="flex justify-end">
-          <div className="rounded-2xl rounded-tr-sm bg-primary/20 border border-primary/30 px-3 py-2 max-w-[85%]">
-            <p className="text-[10px] text-emerald-100">Which tables reference customers?</p>
-          </div>
-        </div>
-        <div className="flex gap-2">
-          <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
-            <Sparkles className="w-3 h-3 text-primary" />
-          </div>
-          <div className="rounded-2xl rounded-tl-sm bg-zinc-800/80 border border-white/10 px-3 py-2 flex-1">
-            <p className="text-[10px] text-zinc-300 leading-relaxed">
-              <span className="text-primary font-semibold">orders</span>,{" "}
-              <span className="text-primary font-semibold">subscriptions</span>, and{" "}
-              <span className="text-primary font-semibold">support_tickets</span> all have FK → customers.id
+
+        {/* Part 3: RAG Chat (PDF Page 11) */}
+        <div id="rag-chat" className="space-y-10 pt-10 border-t border-border/50">
+          <div className="max-w-2xl space-y-3">
+            <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              RAG Chat
+            </span>
+            <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight text-foreground">
+              Ask a question, get an answer you can check
+            </h2>
+            <p className="text-muted-foreground text-base">
+              Hybrid retrieval finds the right tables; validated SQL runs inline in read-only mode.
             </p>
           </div>
-        </div>
-        <div className="flex gap-1.5 flex-wrap">
-          {["Executive Report", "Governance", "Key Findings"].map((chip) => (
-            <span key={chip} className="text-[8px] px-2 py-0.5 rounded-full border border-white/10 text-zinc-500">
-              {chip}
-            </span>
-          ))}
-        </div>
-      </div>
-    ),
-  },
-  {
-    id: "lineage",
-    tag: "Visualization",
-    icon: GitBranch,
-    title: "ER diagrams & data lineage",
-    desc: "Interactive relationship maps with clickable nodes, schema grouping, and lineage views that trace how data flows across your tables and foreign keys.",
-    accent: "from-purple-500/20 to-violet-500/10",
-    border: "border-purple-500/20",
-    iconColor: "text-purple-400",
-    preview: (
-      <div className="relative flex items-center justify-center min-h-[160px]">
-        <svg viewBox="0 0 200 120" className="w-full max-w-[200px]">
-          {[
-            { x: 30, y: 60, label: "users", color: "#a78bfa" },
-            { x: 100, y: 30, label: "orders", color: "hsl(var(--primary))" },
-            { x: 100, y: 90, label: "products", color: "#60a5fa" },
-            { x: 170, y: 60, label: "payments", color: "#fbbf24" },
-          ].map((node) => (
-            <g key={node.label}>
-              <rect
-                x={node.x - 28} y={node.y - 14} width="56" height="28" rx="6"
-                fill="hsl(var(--card))" stroke={node.color} strokeWidth="1.5"
-              />
-              <text x={node.x} y={node.y + 4} textAnchor="middle" fill="hsl(var(--foreground))" fontSize="8" fontFamily="monospace">
-                {node.label}
-              </text>
-            </g>
-          ))}
-          <line x1="58" y1="55" x2="72" y2="38" stroke="hsl(var(--muted-foreground))" strokeWidth="1" opacity="0.5" />
-          <line x1="58" y1="65" x2="72" y2="82" stroke="hsl(var(--muted-foreground))" strokeWidth="1" opacity="0.5" />
-          <line x1="128" y1="38" x2="142" y2="55" stroke="hsl(var(--muted-foreground))" strokeWidth="1" opacity="0.5" />
-          <line x1="128" y1="82" x2="142" y2="65" stroke="hsl(var(--muted-foreground))" strokeWidth="1" opacity="0.5" />
-        </svg>
-      </div>
-    ),
-  },
-  {
-    id: "visual-sql",
-    tag: "Visual SQL",
-    icon: Workflow,
-    title: "Drag-and-drop query builder",
-    desc: "Drag tables onto a blueprint grid, connect column-level FK joins, edit clauses, or ask AI to build the diagram and run read-only SQL live.",
-    accent: "from-emerald-500/15 to-cyan-500/10",
-    border: "border-emerald-500/25",
-    iconColor: "text-emerald-400",
-    preview: (
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2 pt-2">
-          <div className="w-[42%] rounded-lg border border-white/10 bg-zinc-950/80 overflow-hidden">
-            <div className="px-2 py-1 border-b border-white/10 bg-zinc-800/70 text-[9px] font-semibold text-white">employee</div>
-            <div className="p-2 space-y-1 text-[8px] font-mono text-zinc-400">
-              <div className="text-emerald-300">● id (PK)</div>
-              <div>first_name</div>
-              <div>last_name</div>
-            </div>
-          </div>
-          <div className="flex flex-col items-center gap-0.5 shrink-0">
-            <div className="w-3 h-3 rotate-45 border border-emerald-400 bg-zinc-900" />
-            <span className="text-[7px] text-emerald-400 font-mono mt-1">INNER FK</span>
-          </div>
-          <div className="w-[42%] rounded-lg border border-white/10 bg-zinc-950/80 overflow-hidden">
-            <div className="px-2 py-1 border-b border-white/10 bg-zinc-800/70 text-[9px] font-semibold text-white">salary</div>
-            <div className="p-2 space-y-1 text-[8px] font-mono text-zinc-400">
-              <div className="text-emerald-300">● employee_id</div>
-              <div className="text-zinc-200">amount</div>
-              <div>from_date</div>
-            </div>
-          </div>
-        </div>
-        <div className="flex gap-1.5 flex-wrap">
-          {["Selection", "Joins", "Where", "Group By", "AI Build"].map((tab) => (
-            <span
-              key={tab}
-              className="text-[8px] px-2 py-0.5 rounded-md border border-white/10 bg-zinc-800/60 text-zinc-300 font-mono"
-            >
-              {tab}
-            </span>
-          ))}
-        </div>
-      </div>
-    ),
-  },
-  {
-    id: "graph",
-    tag: "Graph DB",
-    icon: Network,
-    title: "Neo4j & relational support",
-    desc: "Connect PostgreSQL, MySQL, Snowflake, or Neo4j. Explore node labels, edge types, and property structures with dedicated graph visualizations.",
-    accent: "from-cyan-500/20 to-blue-500/10",
-    border: "border-cyan-500/20",
-    iconColor: "text-cyan-400",
-    preview: (
-      <div className="flex items-center justify-center min-h-[160px]">
-        <div className="text-center space-y-3">
-          <div className="flex items-center justify-center gap-4">
-            <div className="px-3 py-1.5 rounded-full border border-cyan-500/40 bg-cyan-500/10 text-[9px] font-mono text-cyan-300">
-              :Person
-            </div>
-            <div className="flex flex-col items-center gap-0.5">
-              <span className="text-[8px] text-zinc-600 uppercase tracking-wider">ACTED_IN</span>
-              <div className="w-12 h-px bg-zinc-600" />
-            </div>
-            <div className="px-3 py-1.5 rounded-full border border-blue-500/40 bg-blue-500/10 text-[9px] font-mono text-blue-300">
-              :Movie
-            </div>
-          </div>
-          <p className="text-[9px] text-zinc-500 font-mono">
-            {"(:Person {name}) ──→ (:Movie {title})"}
-          </p>
-        </div>
-      </div>
-    ),
-  },
-];
 
-const ShowcaseSection = () => (
-  <section id="showcase" className="py-24 border-t border-border/50 bg-slate-50 dark:bg-[#050505]">
-    <div className="container mx-auto px-6">
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true }}
-        className="text-center mb-16"
-      >
-        <p className="text-primary text-xs font-semibold tracking-[0.2em] uppercase mb-4">
-          Product Showcase
-        </p>
-        <h2 className="text-3xl md:text-5xl font-bold tracking-tight mb-4 text-foreground">
-          See it in action.
-        </h2>
-        <p className="text-muted-foreground max-w-lg mx-auto">
-          From quality audits to AI chat — every capability built for real schema work.
-        </p>
-      </motion.div>
-
-      <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {showcases.map((item, i) => (
-          <motion.div
-            key={item.id}
-            initial={{ opacity: 0, y: 24 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            transition={{ delay: i * 0.07 }}
-            className={`group rounded-2xl border ${item.border} bg-gradient-to-br ${item.accent} backdrop-blur-sm overflow-hidden hover:border-primary/30 transition-all duration-300`}
-          >
-            <div className="p-6 pb-4">
-              <div className="flex items-center gap-2 mb-4">
-                <div className={`p-1.5 rounded-lg bg-black/30 ${item.iconColor}`}>
-                  <item.icon className="w-4 h-4" />
+          <div className="grid gap-8 lg:grid-cols-12 items-center">
+            {/* Chat mock */}
+            <div className="lg:col-span-7 rounded-2xl border border-border/70 bg-card/60 p-6 space-y-4">
+              <div className="flex justify-end">
+                <div className="rounded-2xl rounded-tr-sm bg-emerald-500 px-4 py-2.5 text-xs sm:text-sm font-semibold text-emerald-950">
+                  What is the average salary by department?
                 </div>
-                <span className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">
-                  {item.tag}
-                </span>
               </div>
-              <h3 className="text-lg font-semibold text-foreground mb-2">{item.title}</h3>
-              <p className="text-sm text-muted-foreground leading-relaxed">{item.desc}</p>
+              <div className="flex items-start gap-3">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-500 shrink-0">
+                  <Bot className="w-4 h-4" />
+                </span>
+                <div className="flex-1 rounded-2xl rounded-tl-sm border border-border/70 bg-background/85 p-4 space-y-3">
+                  <p className="text-xs sm:text-sm text-foreground/90 leading-relaxed">
+                    Join <code className="font-mono text-xs text-emerald-500">departments → dept_emp → salaries</code> and aggregate average salary per department.
+                  </p>
+                  <pre className="rounded-lg border border-border/60 bg-card p-3 font-mono text-[11px] overflow-x-auto text-foreground/90">
+                    <code>
+                      <span className="text-emerald-500 font-semibold">SELECT</span> d.dept_name, <span className="text-emerald-500 font-semibold">AVG</span>(s.salary){"\n"}
+                      <span className="text-emerald-500 font-semibold">FROM</span> departments d <span className="text-emerald-500 font-semibold">JOIN</span> dept_emp de …{"\n"}
+                      <span className="text-emerald-500 font-semibold">GROUP BY</span> d.dept_name;
+                    </code>
+                  </pre>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/10 px-3 py-1 font-medium text-emerald-500">
+                      <ShieldCheck className="w-3 h-3" />
+                      Run read-only
+                    </span>
+                    <span className="text-muted-foreground">Results stream straight to your screen</span>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div className="mx-4 mb-4 rounded-xl border border-white/10 bg-zinc-900/60 backdrop-blur-xl p-4 min-h-[180px]">
-              {item.preview}
-            </div>
-          </motion.div>
-        ))}
-      </div>
-    </div>
-  </section>
-);
 
-export default ShowcaseSection;
+            {/* Retrieval pipeline */}
+            <div className="lg:col-span-5 space-y-3">
+              <p className="text-sm font-semibold text-foreground mb-2">
+                How it finds the right context
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-border/70 bg-card/60 p-3.5 text-center">
+                  <p className="text-xs font-semibold text-foreground">Vector search</p>
+                  <p className="text-[11px] text-muted-foreground">pgvector HNSW</p>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-card/60 p-3.5 text-center">
+                  <p className="text-xs font-semibold text-foreground">BM25 search</p>
+                  <p className="text-[11px] text-muted-foreground">Exact identifiers</p>
+                </div>
+              </div>
+              {RETRIEVAL_STEPS.map((step) => (
+                <div key={step.label} className="space-y-2">
+                  <div className="flex justify-center">
+                    <ArrowDown className="w-4 h-4 text-emerald-500/80" />
+                  </div>
+                  <div
+                    className={`rounded-xl border px-4 py-3 text-center ${
+                      step.accent
+                        ? "border-emerald-500/45 bg-emerald-500/[0.08]"
+                        : "border-border/70 bg-card/60"
+                    }`}
+                  >
+                    <p className="text-xs font-semibold text-foreground">{step.label}</p>
+                    <p className="text-[11px] text-muted-foreground">{step.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
