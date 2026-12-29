@@ -164,7 +164,10 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
       dashboard.connectionId,
       dashboard.spec.widgets,
       filterValues,
-      { dashboardId: dashboard.id }
+      {
+        dashboardId: dashboard.id,
+        filterSpecs: dashboard.spec.filters,
+      }
     )
       .then((res) => {
         if (cancelled) return;
@@ -616,6 +619,7 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
                     connectionId={dashboard.connectionId}
                     widget={widget}
                     filterValues={filterValues}
+                    filterSpecs={dashboard.spec.filters}
                     prefetched={widgetResults[widget.id]}
                     batchLoading={batchLoading}
                   />

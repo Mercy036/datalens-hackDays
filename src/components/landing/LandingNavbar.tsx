@@ -47,11 +47,11 @@ const LandingNavbar = () => {
           <Database className="w-5 h-5 text-primary" />
           DataLens AI
         </Link>
-        <div className="hidden md:flex absolute left-1/2 -translate-x-1/2 items-center gap-8 text-sm text-muted-foreground">
-          <a href="#features" className="hover:text-foreground transition-colors cursor-pointer">Features</a>
-          <a href="#showcase" className="hover:text-foreground transition-colors cursor-pointer">Showcase</a>
-          <a href="#integrations" className="hover:text-foreground transition-colors cursor-pointer">Integrations</a>
-          <a href="#how-it-works" className="hover:text-foreground transition-colors cursor-pointer">How It Works</a>
+        <div className="hidden md:flex absolute left-1/2 -translate-x-1/2 items-center gap-7 text-[13px] text-muted-foreground">
+          <a href="#workbench" className="hover:text-foreground transition-colors cursor-pointer">Product</a>
+          <a href="#privacy" className="hover:text-foreground transition-colors cursor-pointer">Privacy</a>
+          <a href="#onboarding" className="hover:text-foreground transition-colors cursor-pointer">Onboarding</a>
+          <a href="#plans" className="hover:text-foreground transition-colors cursor-pointer">Plans</a>
         </div>
 
         <div className="hidden md:flex items-center gap-3 ml-auto">
@@ -115,10 +115,10 @@ const LandingNavbar = () => {
       {/* Mobile Menu */}
       {open && (
         <div className="md:hidden border-t border-border bg-background p-6 space-y-4">
-          <a href="#features" className="block text-sm text-muted-foreground">Features</a>
-          <a href="#showcase" className="block text-sm text-muted-foreground">Showcase</a>
-          <a href="#integrations" className="block text-sm text-muted-foreground">Integrations</a>
-          <a href="#how-it-works" className="block text-sm text-muted-foreground">How It Works</a>
+          <a href="#workbench" onClick={() => setOpen(false)} className="block text-sm text-muted-foreground">Product</a>
+          <a href="#privacy" onClick={() => setOpen(false)} className="block text-sm text-muted-foreground">Privacy</a>
+          <a href="#onboarding" onClick={() => setOpen(false)} className="block text-sm text-muted-foreground">Onboarding</a>
+          <a href="#plans" onClick={() => setOpen(false)} className="block text-sm text-muted-foreground">Plans</a>
 
           {!session ? (
             <div className="space-y-2">

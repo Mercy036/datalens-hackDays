@@ -49,7 +49,7 @@ flowchart LR
 
 ## Guided 4-Step Onboarding Flow
 
-DataLens never blindly guesses what your business means or dumps a generic dashboard immediately after connecting. Both review stages share a unified **4-step progress rail** (`1. Connect → 2. Review & Enrich → 3. Dashboard Intent → 4. Generate`), matching **`A–G` pill tabs + sticky Live Review Summary**, and live scan/build progress polling via `/api/connect/progress`.
+DataLens never blindly guesses what your business means or dumps a generic dashboard immediately after connecting. Both review stages share a unified **4-step progress rail** (`1. Connect → 2. Review & Enrich → 3. Dashboard Intent → 4. Generate`), matching **`A–G` pill tabs + sticky Live Review Summary**, and real-time **SSE streaming progress** via `/api/connect/scan-stream` and `/api/connect/generate-stream`.
 
 ```mermaid
 flowchart TD
@@ -121,7 +121,7 @@ flowchart LR
 - **Cloud SQL** (`Neon`, `Supabase`, `RDS`, `Snowflake`) with auto SSL detection.
 - **Local SQL** (`localhost`, `127.0.0.1`, Docker, LAN) via **Host & Credentials** or **One-Command Outbound HTTPS Local Bridge** (zero port forwarding; passwords stay local).
 - **Zero-Tunnel `.sql` Upload** (`ddl-parser.ts`) & **Hosted Multi-Table Excel / CSV Importer** (`excel-csv.ts`): multi-sheet `.xlsx`/`.csv` import with automatic PK & cross-file FK inference (`one_to_many` detection) and strict `ds_*` schema SQL isolation.
-- **Live Scan Progress** (`/api/connect/progress`): step-by-step percentage & status updates while scanning metadata and generating workspace artifacts.
+- **Streaming Scan Progress** (`/api/connect/scan-stream` + `OnboardingProgressCard`): real-time SSE step-by-step percentage & status updates while scanning metadata and generating workspace artifacts.
 - **Duplicate detection popup** (`uriFingerprint` HMAC-SHA256): **Continue**, **Refresh**, or **Rescan**.
 - **Optional BYO Neo4j** per connection (or auto-isolated graph namespace).
 
@@ -136,13 +136,15 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 
 ### 3. Guided 4-Step Onboarding (Unified Step 2 & Step 3 UI)
 - **Step 2 — AI Understanding & Enrichment** (`/connect/review/[connectionId]`): unified **`A–G` pill tabs + `2/3` editor / `1/3` sticky Live Review Summary** layout matching Step 3, editable overview/domains/table & column meanings/relationships/metrics/business rules/ambiguities/extra context, **deterministic low-confidence explanations** (`explainTableConfidence()`, `explainColumnConfidence()`) explaining *why* a table or column needs review, revision history, and explicit approval with idempotent glossary/metric upserts.
-- **Step 3 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 7-section consultation (`A–G`: Objectives + AI Goal Interpreter, **Tables & Joins** combination builder, Audience & **Department-Wise RBAC**, Visualization types with live **layout previews**, Metrics & calculations, Dimensions & time range, Final layout/filters) synced into the dashboard generator.
+- **Step 3 — Dashboard Intent & Analytics Configuration** (`/connect/dashboard-intent/[connectionId]`): 7-section consultation (`A–G`: Objectives + AI Goal Interpreter, **Tables & Joins** combination builder, Audience & **Department-Wise RBAC**, Visualization types with live **detail-level hover previews**, Metrics & calculations, Dimensions & time range, Final layout/filters) synced into the dashboard generator.
 
 ### 4. AI Dashboard Architect (`/dashboard`)
+- **Floating green AI Architect launcher** (`bottom-6 right-6`) expanding into the full architect dialog with `Zero-Row Privacy`, `Rebuild All`, `Refresh`, prompt input, starter chips, and **`Tables & Combinations`** builder — keeping dashboards clean and uncluttered at the top.
 - **12-tool agent** (`get_data_dictionary`, `validate_widget_sql`, `add_dashboard_filter`, plus 9 chart tools: `kpi`, `bar`, `line`, `area`, `pie`, `scatter`, `radar`, `composed`, `table`).
-- **Data Focus & Table Combination Builder**: pick **priority tables**, **preferred columns/features**, and **custom focus tags**, plus quick-add verified FKs or compose custom `INNER`/`LEFT`/`RIGHT` table joins mapped to your preferred chart/table type — available in both Stage 2 onboarding and as a collapsible panel inside `/dashboard`.
+- **Data Focus & Table Combination Builder**: pick **priority tables**, **preferred columns/features**, and **custom focus tags**, plus quick-add verified FKs or compose custom `INNER`/`LEFT`/`RIGHT` table joins mapped to your preferred chart/table type — available in both Stage 2 onboarding and inside the floating AI Architect panel.
 - Consumes **both** Stage 1 approved understanding and Stage 2 intent config.
-- Global parameterized filters (`$1` / `?`), **Rebuild All**, and **per-chart "Ask this Chart" Q&A** (aggregate stats only).
+- **Smart global parameterized filters** (`$1` / `?`): depth-0 SQL clause injection (CTE/subquery/`WHERE ... OR ...` safe), 3-part `schema.table.column` → real SQL `alias.column` resolution, runtime auto-binding for previously saved dashboards, case-insensitive `search` matching (`ILIKE` / `LOWER LIKE`), and `250ms` typing debounce.
+- **Rebuild All** and **per-chart "Ask this Chart" Q&A** (aggregate stats only).
 
 ### 5. Hybrid RAG Chat Agent (`/dashboard/chat/[connectionId]`)
 - Streaming Vercel AI SDK v6 + **Gemini 2.5 Flash** over **PostgreSQL `pgvector`** (`1024`-dim HNSW + BM25 + Reciprocal Rank Fusion + 1-hop FK expansion).
@@ -155,9 +157,10 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 - **SQL Performance Center** (`/dashboard/performance/[connectionId]`): native PostgreSQL & MySQL `EXPLAIN` JSON plan analyzer + index trade-offs.
 - **Lineage Explorer** (`/dashboard/lineage/[connectionId]`), **Schema Change Center** (`/dashboard/changes/[connectionId]`), **Playground**, **Impact Simulator**, and **Quality Audit**.
 - **AI Evaluations** (`/dashboard/evaluations/[connectionId]`): deterministic Text-to-SQL & RAG evaluation suites.
-- **Team, Workspace RBAC & Custom Stages** (`/dashboard/team/[connectionId]`): multi-user `workspaces` + `workspace_memberships` (`owner`, `admin`, `editor`, `analyst`, `viewer`), server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, **custom stage-based RBAC & join keys** (`connection_roles` + `RbacStageBuilder`, Member/Manager/Admin defaults with sidebar feature access), documentation comments & credential-scrubbed audit trail.
+- **Team, Workspace RBAC & Department Board** (`/dashboard/team/[connectionId]`): multi-user `workspaces` + `workspace_memberships` (`owner`, `admin`, `editor`, `analyst`, `viewer`), server-side `requireWorkspacePermission()` gating on SQL execution & mutations, **owner-only** connection deletion, **custom stage-based RBAC & join keys** (`connection_roles` + `RbacStageBuilder`, Member/Manager/Admin defaults), **drag-and-drop Department RBAC Board** (`DepartmentRbacBoard` with Accounting, Finance, Legal & custom department permissions), documentation comments & credential-scrubbed audit trail.
 - **MCP & Integrations** (`/dashboard/integrations/[connectionId]`): live provider health + 16 read-only MCP tools for Cursor, VS Code & Antigravity.
 - **Connection Settings** (`/dashboard/settings/[connectionId]`): rename, edit notes, Stage 1/2 quick links, redacted endpoint details, local demo fallback & stale connection recovery, and **Danger Zone** deletion requiring typed **`delete my connection`** confirmation (cascades FK + cleans non-FK tables; never touches the source SQL DB).
+- **Persistent Dashboard Shell & Navigation Feedback**: shared `src/app/dashboard/layout.tsx` keeps the sidebar mounted across `/dashboard/*` (preserving scroll position, `localStorage`-backed collapsed state, and loaded connections), paired with a global emerald top progress bar (`NavigationProgress`), `useLinkStatus()` inline sidebar spinners, and instant `loading.tsx` skeletons.
 
 ---
 
@@ -189,7 +192,8 @@ Merged the legacy Text-to-SQL Studio and Query Runner into one full-width, borde
 | `/dashboard/integrations/[connectionId]` | MCP & Integrations Center |
 | `/dashboard/settings/[connectionId]` | Connection Settings & typed delete confirmation |
 | `/api/chat-agent` | Streaming AI Chat Agent endpoint |
-| `/api/connect/progress` | Live metadata scan & workspace generation progress polling |
+| `/api/connect/scan-stream` | Streaming SSE metadata scan progress |
+| `/api/connect/generate-stream` | Streaming SSE workspace generation progress |
 | `/api/bridge/{session,script,sync}` | Outbound HTTPS Local Bridge endpoints |
 | `/api/auth/[...all]` | Better Auth handler |
 
@@ -276,15 +280,23 @@ npm run build
 ```
 
 Latest verified results:
-- **111/111** unit tests passing across **36 suites** (`22` test files)
+- **115/115** unit tests passing across **36 suites** (`22` test files)
 - `npx tsc --noEmit` → **`TSC_EXIT=0`**
-- `npm run build` → **`19/19`** static pages generated cleanly
+- `npm run build` → **`20/20`** static pages generated cleanly
 
 ---
 
 ## Changelog / Release Updates
 
 Full version history is also maintained in [CHANGELOG.md](CHANGELOG.md).
+
+### `v2.3.0` — Floating AI Architect, Persistent Sidebar, Navigation Progress, Filter Engine Fix & Department RBAC Board
+- **Added Floating Green AI Dashboard Architect**: moved the inline top card on `/dashboard` into a glowing emerald floating launcher (`bottom-6 right-6`) with smooth spring-animated expansion, auto-focused prompt box, `Esc`/backdrop dismiss, active focus badge, and embedded **`Tables & Combinations`** builder.
+- **Fixed Dashboard Global Filters (New & Saved Sessions)**: built a depth-0, quote/comment-aware SQL clause scanner (`findTopLevelClauses`) and `extractFromTableAliases()`, added `bindFiltersToWidgets()` after AI generation, resolved 3-part `schema.table.column` refs to real SQL aliases, auto-bound missing `filterColumns` at runtime via `filterSpecs`, preserved `WHERE ... OR ...` precedence, switched `search` filters to case-insensitive `ILIKE` / `LOWER LIKE`, validated filter columns in `add_dashboard_filter`, and added `250ms` typing debounce.
+- **Added Persistent Dashboard Shell & Navigation Feedback**: moved `<DashboardLayout>` into shared `src/app/dashboard/layout.tsx` (no sidebar remount, scroll reset, or `"demo-neon-db"` flash; `collapsed` persisted in `localStorage`), added global emerald `NavigationProgress` bar + delayed `"Loading page…"` pill, native `useLinkStatus()` inline sidebar spinners, and instant `loading.tsx` skeletons under `/dashboard` and `/connect`.
+- **Added Drag-and-Drop Department RBAC Board**: added `DepartmentRbacBoard.tsx` on `/dashboard/team/[connectionId]` with customizable permissions across Accounting, Finance, Legal, and core departments.
+- **Upgraded Onboarding Streaming Pipeline**: replaced polling with SSE streaming routes (`/api/connect/scan-stream`, `/api/connect/generate-stream`), `onboarding-stream.ts` (preserving `formatSafeDatabaseError()` + glossary/metric upserts), `OnboardingProgressCard`, and animated **detail-level hover previews** in Step 3 (`DashboardIntentPanel.tsx`).
+- **Verification**: **`115/115`** unit tests passing across **`36` suites** (`22` test files).
 
 ### `v2.2.0` — Unified Onboarding UX, Hosted Multi-Table Spreadsheets, Stage RBAC & RAG Hardening
 - **Unified Step 2 & Step 3 Onboarding UI**: added the missing Step 3 to the walkthrough rail (`1. Connect → 2. Review & Enrich → 3. Dashboard Intent → 4. Generate`), matched Step 2 (`AiUnderstandingPanel.tsx`) to Step 3's `A–G` horizontal pill tabs + `2/3` editor / `1/3` sticky Live Review Summary layout, and added **live dashboard layout previews** in Step 3.

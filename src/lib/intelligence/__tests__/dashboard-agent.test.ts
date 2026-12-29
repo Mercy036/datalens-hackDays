@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyWidgetFilters,
+  bindFiltersToWidgets,
   buildDeterministicStarterDashboard,
   buildScopedSnapshotForTables,
   computeChartStats,
@@ -186,6 +187,88 @@ describe("applyWidgetFilters", () => {
     );
     assert.equal(res.params.length, 0);
     assert.ok(!res.sql.includes("DROP TABLE"));
+  });
+
+  it("resolves 3-part schema.table.column refs to the real FROM/JOIN alias", () => {
+    const joined: DashboardWidgetSpec = {
+      ...widget,
+      id: "bar-7",
+      sql: `SELECT d.dept_name AS xKey, COUNT(de.employee_id) AS yKey FROM employees.department d JOIN employees.department_employee de ON d.id = de.department_id WHERE de.to_date = '9999-01-01' GROUP BY 1 ORDER BY 2 DESC`,
+      sourceTables: ["employees.department", "employees.department_employee"],
+      filterColumns: [{ filterId: "dept_filter", columnRef: "employees.department.dept_name" }],
+    };
+    const res = applyWidgetFilters(
+      joined.sql,
+      joined,
+      { dept_filter: { value: "Sales" } },
+      "postgres",
+      [{ id: "dept_filter", label: "Department", type: "select", table: "employees.department", column: "dept_name" }]
+    );
+    assert.deepEqual(res.params, ["Sales"]);
+    assert.match(res.sql, /WHERE \("d"\."dept_name" = \$1\) AND de\.to_date = '9999-01-01'/);
+    assert.doesNotMatch(res.sql, /"employees"\."department"\."dept_name"/);
+  });
+
+  it("auto-binds filterSpecs to widgets even when the AI omitted filterColumns", () => {
+    const kpi: DashboardWidgetSpec = {
+      ...widget,
+      id: "kpi-1",
+      type: "kpi",
+      sql: `SELECT COUNT(*) AS value FROM employees.employee`,
+      sourceTables: ["employees.employee"],
+      filterColumns: [],
+    };
+    const specs = [
+      { id: "gender_filter", label: "Gender", type: "select" as const, table: "employees.employee", column: "gender" },
+      { id: "hire_date_filter", label: "Hire Date", type: "date_range" as const, table: "employees.employee", column: "hire_date" },
+      { id: "dept_filter", label: "Department", type: "select" as const, table: "employees.department", column: "dept_name" },
+    ];
+    const res = applyWidgetFilters(
+      kpi.sql,
+      kpi,
+      { gender_filter: { value: "F" }, hire_date_filter: { from: "2000-01-01" }, dept_filter: { value: "Sales" } },
+      "postgres",
+      specs
+    );
+    assert.deepEqual(res.params, ["F", "2000-01-01"]);
+    assert.match(res.sql, /WHERE "gender" = \$1 AND "hire_date" >= \$2/);
+    assert.doesNotMatch(res.sql, /dept_name/);
+
+    const bound = bindFiltersToWidgets([kpi], specs);
+    assert.deepEqual(bound[0].filterColumns, [
+      { filterId: "gender_filter", columnRef: "gender" },
+      { filterId: "hire_date_filter", columnRef: "hire_date" },
+    ]);
+  });
+
+  it("preserves WHERE ... OR ... precedence and ignores subquery WHERE", () => {
+    const orWidget: DashboardWidgetSpec = {
+      ...widget,
+      sql: `SELECT COUNT(*) AS count FROM employees.employee WHERE gender = 'M' OR gender = 'F'`,
+      filterColumns: [{ filterId: "hire_date_filter", columnRef: "hire_date" }],
+    };
+    const orRes = applyWidgetFilters(
+      orWidget.sql,
+      orWidget,
+      { hire_date_filter: { from: "1995-01-01" } },
+      "postgres"
+    );
+    assert.match(orRes.sql, /WHERE \("hire_date" >= \$1\) AND \(gender = 'M' OR gender = 'F'\)/);
+
+    const subWidget: DashboardWidgetSpec = {
+      ...widget,
+      sql: `SELECT dept_name, cnt FROM (SELECT dept_name, COUNT(*) AS cnt FROM employees.department WHERE dept_name IS NOT NULL GROUP BY 1) sub ORDER BY cnt DESC`,
+      filterColumns: [{ filterId: "dept_filter", columnRef: "dept_name" }],
+    };
+    const subRes = applyWidgetFilters(
+      subWidget.sql,
+      subWidget,
+      { dept_filter: { value: "sales" } },
+      "postgres",
+      [{ id: "dept_filter", label: "Department", type: "search", table: "sub", column: "dept_name" }]
+    );
+    assert.deepEqual(subRes.params, ["%sales%"]);
+    assert.match(subRes.sql, /sub\s+WHERE CAST\("dept_name" AS TEXT\) ILIKE \$1\s+ORDER BY/);
   });
 });
 

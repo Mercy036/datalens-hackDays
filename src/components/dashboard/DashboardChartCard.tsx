@@ -49,6 +49,7 @@ import {
 } from "@/src/actions/dashboardAgent";
 import type {
   ChartLocalStats,
+  DashboardFilterSpec,
   DashboardWidgetSpec,
   FilterValueMap,
   ValueFormat,
@@ -162,12 +163,14 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
   connectionId,
   widget,
   filterValues,
+  filterSpecs,
   prefetched,
   batchLoading,
 }: {
   connectionId: string;
   widget: DashboardWidgetSpec;
   filterValues: FilterValueMap;
+  filterSpecs?: DashboardFilterSpec[];
   prefetched?: WidgetExecutionResult;
   batchLoading?: boolean;
 }) {
@@ -213,7 +216,7 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
     setLoading(true);
     setError(null);
     try {
-      const res = await executeWidgetQueryAction(connectionId, widget, filterValues);
+      const res = await executeWidgetQueryAction(connectionId, widget, filterValues, filterSpecs);
       if (!res.success) {
         setError(res.error || "Query failed");
         setRows([]);
@@ -228,7 +231,7 @@ export const DashboardChartCard = React.memo(function DashboardChartCard({
     } finally {
       setLoading(false);
     }
-  }, [connectionId, widget, filterValues]);
+  }, [connectionId, widget, filterValues, filterSpecs]);
 
   const normalized = useMemo(
     () => normalizeRows(rows, widget.xKey, widget.yKey, widget.yKey2),

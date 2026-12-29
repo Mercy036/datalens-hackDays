@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -24,6 +24,7 @@ import {
   Gauge,
   GitCommitHorizontal,
   Layers,
+  Loader2,
   Plug,
   Sigma,
   Users,
@@ -49,6 +50,20 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/src/components/ui/pop
 import { SourceSwitcher } from "./SourceSwitcher";
 import { clearClientCacheScope, getClientCache, setClientCache } from "@/src/lib/cache/client-cache";
 import { cn } from "@/src/lib/utils";
+
+function NavLinkPendingHint({ compact }: { compact?: boolean }) {
+  const { pending } = useLinkStatus();
+  return (
+    <Loader2
+      aria-hidden="true"
+      className={cn(
+        "shrink-0 animate-spin text-emerald-400 transition-opacity duration-150",
+        compact ? "w-3 h-3 absolute right-1 top-1" : "w-3 h-3 ml-auto",
+        pending ? "opacity-100" : "opacity-0"
+      )}
+    />
+  );
+}
 
 const DEMO_ID = "demo-neon-db";
 const CONNECTIONS_CACHE_TTL_MS = 60_000;
@@ -92,6 +107,10 @@ function getInitials(name?: string | null, email?: string | null): string {
   return source.slice(0, 2).toUpperCase();
 }
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "datalens:sidebar-collapsed";
+
+const InsideDashboardShellContext = createContext<boolean>(false);
+
 const SidebarDrawerContext = createContext<{
   drawerOnly: boolean;
   openDrawer: () => void;
@@ -105,10 +124,38 @@ const DashboardLayout = ({
   children,
   drawerOnly = false,
   fullWidth = false,
+  persistentRoot = false,
 }: {
   children: React.ReactNode;
   drawerOnly?: boolean;
   fullWidth?: boolean;
+  persistentRoot?: boolean;
+}) => {
+  const alreadyInsideShell = useContext(InsideDashboardShellContext);
+  if (alreadyInsideShell) {
+    return <>{children}</>;
+  }
+  return (
+    <DashboardLayoutShell
+      drawerOnly={drawerOnly}
+      fullWidth={fullWidth}
+      persistentRoot={persistentRoot}
+    >
+      {children}
+    </DashboardLayoutShell>
+  );
+};
+
+const DashboardLayoutShell = ({
+  children,
+  drawerOnly: propDrawerOnly = false,
+  fullWidth: propFullWidth = false,
+  persistentRoot = false,
+}: {
+  children: React.ReactNode;
+  drawerOnly?: boolean;
+  fullWidth?: boolean;
+  persistentRoot?: boolean;
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -120,6 +167,32 @@ const DashboardLayout = ({
   const pathname = usePathname();
   const router = useRouter();
   const { data: session } = authClient.useSession();
+
+  const isDocumentPortal =
+    persistentRoot && /^\/dashboard\/tables\/[^/]+\/document(?:\/|$)/.test(pathname);
+  const isVisualStudioCanvas =
+    persistentRoot && /^\/dashboard\/visual-studio\/[^/]+/.test(pathname);
+  const drawerOnly = propDrawerOnly || isVisualStudioCanvas;
+  const fullWidth = propFullWidth || isVisualStudioCanvas;
+
+  // Hydrate persisted sidebar collapsed state once on mount
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
+      if (saved === "1") setCollapsed(true);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     setIsMobileMenuOpen(false);
@@ -184,7 +257,7 @@ const DashboardLayout = ({
       window.removeEventListener("datalens:connections-updated", onRefresh);
       window.removeEventListener("focus", onFocus);
     };
-  }, [session?.user?.id, pathname]);
+  }, [session?.user?.id]);
 
   useEffect(() => {
     if (!lastConnId) return;
@@ -237,10 +310,12 @@ const DashboardLayout = ({
 
     for (const prefix of SCOPED_ROUTE_PREFIXES) {
       if (pathname.startsWith(prefix)) {
+        window.dispatchEvent(new Event("datalens:nav-start"));
         router.push(`${prefix}${encodeURIComponent(newConnId)}`);
         return;
       }
     }
+    window.dispatchEvent(new Event("datalens:nav-start"));
     router.push(`/dashboard/tables/${encodeURIComponent(newConnId)}`);
   };
 
@@ -462,7 +537,16 @@ const DashboardLayout = ({
     ? `${activeConnection.provider} · ${activeConnection.environment}`
     : "postgres · demo";
 
+  if (isDocumentPortal) {
+    return (
+      <InsideDashboardShellContext.Provider value={true}>
+        {children}
+      </InsideDashboardShellContext.Provider>
+    );
+  }
+
   return (
+    <InsideDashboardShellContext.Provider value={true}>
     <SidebarDrawerContext.Provider value={{ drawerOnly, openDrawer: () => setIsMobileMenuOpen(true) }}>
       <div className="flex min-h-screen bg-background text-foreground">
         {/* Backdrop */}
@@ -510,7 +594,7 @@ const DashboardLayout = ({
             <ActionTooltip side="right" label="Expand sidebar">
               <button
                 type="button"
-                onClick={() => setCollapsed(false)}
+                onClick={() => toggleCollapsed(false)}
                 className="w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/70 transition-colors"
                 aria-label="Expand sidebar"
               >
@@ -524,7 +608,7 @@ const DashboardLayout = ({
               <ActionTooltip side="right" label="Collapse sidebar">
                 <button
                   type="button"
-                  onClick={() => setCollapsed(true)}
+                  onClick={() => toggleCollapsed(true)}
                   className={cn(
                     "w-6 h-6 rounded-md items-center justify-center text-muted-foreground/70 hover:text-foreground hover:bg-secondary/70 transition-colors",
                     drawerOnly ? "hidden" : "hidden lg:flex"
@@ -819,7 +903,7 @@ const DashboardLayout = ({
                     <Link
                       href={item.path}
                       className={cn(
-                        "flex items-center gap-2.5 rounded-lg text-[12.5px] transition-colors",
+                        "relative flex items-center gap-2.5 rounded-lg text-[12.5px] transition-colors",
                         showLabels ? "px-2.5 py-1.5" : "justify-center w-9 h-8",
                         isActive
                           ? "bg-secondary text-foreground font-medium"
@@ -833,6 +917,7 @@ const DashboardLayout = ({
                         )}
                       />
                       {showLabels && <span className="truncate">{item.label}</span>}
+                      <NavLinkPendingHint compact={!showLabels} />
                     </Link>
                   </ActionTooltip>
                 );
@@ -970,6 +1055,7 @@ const DashboardLayout = ({
       </div>
     </div>
     </SidebarDrawerContext.Provider>
+    </InsideDashboardShellContext.Provider>
   );
 };
 

@@ -28,10 +28,12 @@ import {
   interpretDashboardGoalAction,
   saveAndGenerateTailoredDashboardAction,
 } from "@/src/actions/dashboardIntent";
-import type {
-  ContextualIntentSuggestions,
-  DashboardIntentConfig,
-  SchemaExplorerSummary,
+import {
+  syncDepartmentRbacWithAudience,
+  type ContextualIntentSuggestions,
+  type DashboardIntentConfig,
+  type DepartmentAccessRule,
+  type SchemaExplorerSummary,
 } from "@/src/lib/intelligence/dashboard-intent";
 import { TableCombinationBuilder } from "./TableCombinationBuilder";
 import {
@@ -680,13 +682,13 @@ export function DashboardIntentPanel({
                   </div>
                 )}
 
-                {/* SECTION C: AUDIENCE & DETAIL */}
+                {/* SECTION C: AUDIENCE, DETAIL & DEPARTMENT-WISE RBAC */}
                 {activeStep === "audience" && (
                   <div className="space-y-5">
                     <div>
                       <h2 className="text-base font-semibold">Who will use this dashboard?</h2>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        Tailors terminology, density, and executive framing.
+                        Tailors terminology, density, and department-wise RBAC access rules for each team.
                       </p>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -697,10 +699,18 @@ export function DashboardIntentPanel({
                             key={aud}
                             type="button"
                             onClick={() =>
-                              setConfig((p) => ({
-                                ...p,
-                                audience: toggleItem(p.audience, aud),
-                              }))
+                              setConfig((p) => {
+                                const nextAud = toggleItem(p.audience, aud);
+                                return {
+                                  ...p,
+                                  audience: nextAud,
+                                  departmentRbac: syncDepartmentRbacWithAudience(
+                                    nextAud,
+                                    p.customAudience,
+                                    p.departmentRbac
+                                  ),
+                                };
+                              })
                             }
                             className={cn(
                               "flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs text-left transition-colors",
@@ -717,15 +727,140 @@ export function DashboardIntentPanel({
                     </div>
                     <Input
                       value={config.customAudience}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const val = e.target.value;
                         setConfig((p) => ({
                           ...p,
-                          customAudience: e.target.value,
-                        }))
-                      }
-                      placeholder="Other audience (optional)…"
+                          customAudience: val,
+                          departmentRbac: syncDepartmentRbacWithAudience(
+                            p.audience,
+                            val,
+                            p.departmentRbac
+                          ),
+                        }));
+                      }}
+                      placeholder="Other department / audience (optional)…"
                       className="h-9 text-xs bg-background/60"
                     />
+
+                    {/* Department-Wise RBAC Matrix */}
+                    {(() => {
+                      const deptRules = syncDepartmentRbacWithAudience(
+                        config.audience,
+                        config.customAudience,
+                        config.departmentRbac
+                      );
+                      const updateDeptRule = (
+                        department: string,
+                        patch: Partial<DepartmentAccessRule>
+                      ) => {
+                        setConfig((p) => {
+                          const synced = syncDepartmentRbacWithAudience(
+                            p.audience,
+                            p.customAudience,
+                            p.departmentRbac
+                          );
+                          return {
+                            ...p,
+                            departmentRbac: synced.map((r) =>
+                              r.department === department ? { ...r, ...patch } : r
+                            ),
+                          };
+                        });
+                      };
+                      if (deptRules.length === 0) return null;
+                      return (
+                        <div className="space-y-2.5 pt-3 border-t border-border/45">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-semibold flex items-center gap-1.5">
+                                <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+                                Department-Wise Access (RBAC)
+                              </p>
+                              <p className="text-[11px] text-muted-foreground">
+                                Set default workspace role, permissions, and optional teammate emails per selected department.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2">
+                            {deptRules.map((rule) => (
+                              <div
+                                key={rule.department}
+                                className="rounded-xl border border-border/70 dark:border-white/[0.08] bg-background/50 dark:bg-zinc-950/35 p-3 space-y-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-semibold text-foreground">{rule.department}</span>
+                                  <select
+                                    value={rule.role}
+                                    onChange={(e) => {
+                                      const nextRole = e.target.value as DepartmentAccessRule["role"];
+                                      updateDeptRule(rule.department, {
+                                        role: nextRole,
+                                        canExecuteSql:
+                                          nextRole === "owner" ||
+                                          nextRole === "admin" ||
+                                          nextRole === "editor" ||
+                                          nextRole === "analyst",
+                                        canEditDocs: nextRole !== "viewer",
+                                      });
+                                    }}
+                                    className="h-7 rounded-md border border-border bg-background px-2 text-[11px] capitalize text-foreground"
+                                  >
+                                    {(["owner", "admin", "editor", "analyst", "viewer"] as const).map((r) => (
+                                      <option key={r} value={r}>
+                                        Role: {r}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                                  {(
+                                    [
+                                      ["canViewDashboard", "View Dashboard"],
+                                      ["canExecuteSql", "Run SQL"],
+                                      ["canEditDocs", "Edit Docs"],
+                                      ["canExport", "Export"],
+                                    ] as const
+                                  ).map(([permKey, label]) => (
+                                    <label key={permKey} className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground hover:text-foreground">
+                                      <input
+                                        type="checkbox"
+                                        checked={rule[permKey]}
+                                        onChange={(e) =>
+                                          updateDeptRule(rule.department, { [permKey]: e.target.checked })
+                                        }
+                                        className="accent-emerald-500"
+                                      />
+                                      <span>{label}</span>
+                                    </label>
+                                  ))}
+                                </div>
+
+                                <Input
+                                  value={rule.allowedEmails.join(", ")}
+                                  onChange={(e) =>
+                                    updateDeptRule(rule.department, {
+                                      allowedEmails: e.target.value
+                                        .split(/[,;]+/)
+                                        .map((s) => s.trim())
+                                        .filter(Boolean),
+                                    })
+                                  }
+                                  placeholder="Optional emails for this department (e.g. alice@co.com, bob@co.com)"
+                                  className="h-8 text-[11px] bg-background"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <p className="text-[10.5px] text-muted-foreground">
+                            Saved with your dashboard blueprint. Manage active workspace memberships anytime in Team &amp; Governance.
+                          </p>
+                        </div>
+                      );
+                    })()}
+
                     <div className="space-y-2.5 pt-1">
                       <p className="text-xs font-medium text-muted-foreground">
                         Preferred analytical detail{" "}
@@ -1190,6 +1325,18 @@ export function DashboardIntentPanel({
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Audience &amp; Depth</p>
                 <p className="font-medium mt-0.5">{config.audience.slice(0, 2).join(", ") || "General"} · <span className="capitalize text-primary">{config.detailLevel}</span></p>
+                {config.departmentRbac.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {config.departmentRbac.slice(0, 4).map((r) => (
+                      <span key={r.department} className="text-[10px] px-2 py-0.5 rounded-full bg-secondary/80 text-foreground/85 capitalize">
+                        {r.department}: <span className="text-primary font-medium">{r.role}</span>
+                      </span>
+                    ))}
+                    {config.departmentRbac.length > 4 && (
+                      <span className="text-[10px] text-muted-foreground">+{config.departmentRbac.length - 4}</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Visualizations</p>
