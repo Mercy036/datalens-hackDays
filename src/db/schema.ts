@@ -409,6 +409,22 @@ export const connectionRoles = pgTable("connection_roles", {
   index("idx_connection_roles_conn").on(t.connectionId),
 ]);
 
+// Connection Department RBAC Definitions
+export const connectionDepartments = pgTable("connection_departments", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  connectionId: text("connection_id")
+    .notNull()
+    .references(() => connections.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  description: text("description"),
+  allowedFeatures: jsonb("allowed_features").$type<string[] | null>(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  index("idx_connection_departments_conn").on(t.connectionId),
+]);
+
 // Enterprise Workspace Role Assignments
 export const workspaceMembers = pgTable("workspace_members", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -417,6 +433,7 @@ export const workspaceMembers = pgTable("workspace_members", {
   role: text("role").notNull().default("viewer"),
   roleId: text("role_id").references(() => connectionRoles.id, { onDelete: "set null" }),
   roleName: text("role_name"),
+  department: text("department"),
   userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
   joinedAt: timestamp("joined_at"),
   invitedBy: text("invited_by").references(() => user.id, { onDelete: "set null" }),

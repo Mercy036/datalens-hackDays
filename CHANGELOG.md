@@ -2,6 +2,30 @@
 
 All notable changes to **DataLens AI** are documented in this file.
 
+## [v2.3.0] — 2026-12-29
+
+### Added
+- **Floating Green AI Dashboard Architect** (`AiDashboardWorkspace.tsx`): moved the inline architect header card into a bottom-right emerald launcher button with spring-animated panel expansion, auto-focused prompt box, `Esc`/backdrop dismiss, active focus count badge, and embedded `Tables & Combinations` builder.
+- **Global Navigation Progress & Instant Skeletons**: added `src/components/ui/navigation-progress.tsx` (top emerald progress bar + delayed `Loading page…` pill), `useLinkStatus()` inline pending spinners on sidebar links, and `src/app/dashboard/loading.tsx` + `src/app/connect/loading.tsx`.
+- **Persistent Dashboard Layout** (`src/app/dashboard/layout.tsx`): keeps the sidebar mounted across `/dashboard/*` navigations (preserving scroll position, `localStorage`-backed `collapsed` state, and loaded connections) with `InsideDashboardShellContext` passthrough and automatic `drawerOnly`/`fullWidth` on Visual SQL Studio.
+- **Drag-and-Drop Department RBAC Board** (`DepartmentRbacBoard.tsx`): added custom department permission board (Accounting, Finance, Legal, and core departments) inside `/dashboard/team/[connectionId]`.
+- **SSE Onboarding Streaming Pipeline**: added `/api/connect/scan-stream`, `/api/connect/generate-stream`, `src/lib/intelligence/onboarding-stream.ts` (preserving `formatSafeDatabaseError()` and idempotent glossary/metric upserts), `OnboardingProgressCard.tsx`, and animated **detail-level hover previews** in Step 3 (`DashboardIntentPanel.tsx`).
+- **Filter Engine Regression Tests**: added 3 tests in `src/lib/intelligence/__tests__/dashboard-agent.test.ts` covering 3-part alias resolution, runtime auto-binding, `WHERE ... OR ...` precedence, subquery `WHERE` isolation, and `search` `ILIKE`.
+
+### Fixed
+- **Dashboard Global Filters (New & Saved Sessions)**:
+  - Fixed `applyWidgetFilters()` silently dropping 3-part `schema.table.column` refs and failing on aliased `JOIN` tables via `extractFromTableAliases()`.
+  - Added `bindFiltersToWidgets()` after AI dashboard generation and runtime `filterSpecs` auto-binding for already-saved dashboards.
+  - Added top-level (depth-0, quote/comment-aware) SQL clause scanning so subqueries aren't polluted and `WHERE ... OR ...` precedence is preserved.
+  - Switched `type === "search"` filters to case-insensitive substring matching (`ILIKE` / `LOWER LIKE`), validated column existence in `add_dashboard_filter`, and added `250ms` typing debounce.
+
+### Verification
+- `115/115` unit tests passing across `36` suites (`22` test files)
+- `npx tsc --noEmit` → `TSC_EXIT=0`
+- `npm run build` → **`20/20`** static pages generated cleanly
+
+---
+
 ## [v2.2.0] — 2026-12-29
 
 ### Added

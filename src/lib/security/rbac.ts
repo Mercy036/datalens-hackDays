@@ -110,6 +110,67 @@ export const DEFAULT_RBAC_STAGES: DefaultRbacStageTemplate[] = [
   },
 ];
 
+export interface DefaultDepartmentTemplate {
+  name: string;
+  description: string;
+  suggestedFeatures: SidebarFeatureKey[];
+}
+
+export const DEFAULT_RBAC_DEPARTMENTS: DefaultDepartmentTemplate[] = [
+  {
+    name: "Accounting",
+    description: "General ledger, reconciliations, payables & receivables",
+    suggestedFeatures: ["dashboard", "chat", "tables", "glossary", "metrics", "quality"],
+  },
+  {
+    name: "Finance",
+    description: "FP&A, revenue, cashflow & expenditure analytics",
+    suggestedFeatures: ["dashboard", "chat", "studio", "tables", "glossary", "metrics"],
+  },
+  {
+    name: "Legal",
+    description: "Compliance, audit governance & schema impact reviews",
+    suggestedFeatures: ["dashboard", "tables", "glossary", "changes", "impact", "team"],
+  },
+  {
+    name: "Sales & Marketing",
+    description: "Pipeline, conversion, campaigns & customer metrics",
+    suggestedFeatures: ["dashboard", "chat", "studio", "tables", "metrics"],
+  },
+  {
+    name: "Operations",
+    description: "Inventory, supply chain, SLA & fulfillment monitoring",
+    suggestedFeatures: ["dashboard", "chat", "tables", "quality", "metrics"],
+  },
+  {
+    name: "Engineering",
+    description: "SQL studio, EXPLAIN plans, lineage & schema sandbox",
+    suggestedFeatures: [
+      "dashboard",
+      "chat",
+      "studio",
+      "tables",
+      "performance",
+      "lineage",
+      "quality",
+      "changes",
+      "playground",
+      "impact",
+      "query",
+    ],
+  },
+  {
+    name: "Human Resources",
+    description: "Headcount, compensation, roles & employee analytics",
+    suggestedFeatures: ["dashboard", "chat", "tables", "glossary", "metrics"],
+  },
+  {
+    name: "Executive",
+    description: "Company-wide KPIs, AI summaries & strategic overview",
+    suggestedFeatures: ["dashboard", "chat", "intelligence", "tables", "glossary", "metrics", "team"],
+  },
+];
+
 export function mapStageNameToLegacyRole(stageName: string): WorkspaceRole {
   const lower = stageName.trim().toLowerCase();
   if (lower.includes("owner")) return "owner";

@@ -25,8 +25,22 @@ export async function ensureRbacSchema(): Promise<void> {
       )
     `);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_connection_roles_conn" ON "connection_roles" ("connection_id")`);
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "connection_departments" (
+        "id" text PRIMARY KEY NOT NULL,
+        "connection_id" text NOT NULL REFERENCES "connections"("id") ON DELETE CASCADE,
+        "name" text NOT NULL,
+        "description" text,
+        "allowed_features" jsonb,
+        "sort_order" integer DEFAULT 0 NOT NULL,
+        "created_at" timestamp DEFAULT now() NOT NULL,
+        "updated_at" timestamp DEFAULT now() NOT NULL
+      )
+    `);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_connection_departments_conn" ON "connection_departments" ("connection_id")`);
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "role_id" text REFERENCES "connection_roles"("id") ON DELETE SET NULL`);
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "role_name" text`);
+    await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "department" text`);
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "user_id" text REFERENCES "user"("id") ON DELETE SET NULL`);
     await db.execute(sql`ALTER TABLE "workspace_members" ADD COLUMN IF NOT EXISTS "joined_at" timestamp`);
     await db.execute(sql`CREATE INDEX IF NOT EXISTS "idx_workspace_members_user" ON "workspace_members" ("user_id")`);

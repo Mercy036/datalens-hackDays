@@ -11,6 +11,8 @@ import {
 } from "../excel-csv";
 import { validateHostedSchemaSql } from "../../security/sql-safety";
 import {
+  ALL_SIDEBAR_FEATURE_KEYS,
+  DEFAULT_RBAC_DEPARTMENTS,
   DEFAULT_RBAC_STAGES,
   getFirstAllowedRoute,
   mapStageNameToLegacyRole,
@@ -222,5 +224,20 @@ describe("Custom stage-based RBAC helpers", () => {
       getFirstAllowedRoute("conn-1", ["lineage"]),
       "/dashboard/lineage/conn-1"
     );
+  });
+
+  it("provides Accounting, Finance, Legal, and core departments with valid suggested features", () => {
+    const names = DEFAULT_RBAC_DEPARTMENTS.map((d) => d.name);
+    for (const expected of ["Accounting", "Finance", "Legal", "Operations", "Engineering"]) {
+      assert.ok(names.includes(expected), `Expected department "${expected}" to exist`);
+    }
+    const valid = new Set<string>(ALL_SIDEBAR_FEATURE_KEYS);
+    for (const dept of DEFAULT_RBAC_DEPARTMENTS) {
+      assert.ok(dept.description.trim().length > 0);
+      assert.ok(dept.suggestedFeatures.length > 0);
+      for (const feat of dept.suggestedFeatures) {
+        assert.ok(valid.has(feat), `Invalid feature "${feat}" in ${dept.name}`);
+      }
+    }
   });
 });

@@ -45,9 +45,12 @@ import {
   type ExistingConnectionSummary,
   type OnboardingStepStatus,
 } from "@/src/actions/onboarding";
-import { connectAndScanForReviewAction } from "@/src/actions/understanding";
 import type { UnderstandingSessionDTO } from "@/src/lib/intelligence/understanding-types";
 import { AiUnderstandingPanel } from "@/src/components/connect/AiUnderstandingPanel";
+import {
+  OnboardingProgressCard,
+  type OnboardingProgressState,
+} from "@/src/components/connect/OnboardingProgressCard";
 import { getUserConnections } from "@/src/actions/db";
 import {
   importSpreadsheetAction,
@@ -111,12 +114,7 @@ export default function ConnectPage() {
   const [selectedDB, setSelectedDB] = useState<SqlFormProvider>("postgresql");
   const [inputMode, setInputMode] = useState<InputMode>("credentials");
   const [connName, setConnName] = useState("");
-  const [scanProgress, setScanProgress] = useState<{
-    percent: number;
-    label: string;
-    detail: string;
-    elapsedSec: number;
-  } | null>(null);
+  const [scanProgress, setScanProgress] = useState<OnboardingProgressState | null>(null);
 
   // Structured credentials fields (Host, Port, Database, Username, Password, SSL Mode)
   const [host, setHost] = useState("");
@@ -540,39 +538,100 @@ export default function ConnectPage() {
     }
   };
 
-  const startLiveProgress = (progressId: string, initialLabel: string, initialDetail: string) => {
+  const streamScanForReview = async (payload: {
+    name: string;
+    uri?: string;
+    ddl?: string;
+    provider?: string;
+    dialect?: "postgres" | "mysql" | "snowflake";
+    customNeo4j?: {
+      uri: string;
+      user: string;
+      password: string;
+      database?: string;
+    } | null;
+  }): Promise<{
+    success: boolean;
+    session?: UnderstandingSessionDTO;
+    error?: string;
+  }> => {
     const startedAt = Date.now();
     setScanProgress({
-      percent: 10,
-      label: initialLabel,
-      detail: initialDetail,
+      step: 1,
+      totalSteps: 4,
+      percent: 12,
+      label: "Validating Connection",
+      detail: "Starting metadata inspection stream…",
       elapsedSec: 0,
     });
-    const pollTimer = setInterval(async () => {
+    const elapsedTimer = setInterval(() => {
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
-      try {
-        const res = await fetch(`/api/connect/progress?id=${encodeURIComponent(progressId)}`);
-        if (res.ok) {
-          const payload = await res.json();
-          if (payload?.progress) {
-            setScanProgress({
-              percent: payload.progress.percent,
-              label: payload.progress.label,
-              detail: payload.progress.detail,
-              elapsedSec,
-            });
-            return;
+      setScanProgress((prev) => (prev ? { ...prev, elapsedSec } : prev));
+    }, 1000);
+
+    try {
+      const response = await fetch("/api/connect/scan-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response.ok || !response.body) {
+        let errText = "Failed to start schema scan.";
+        try {
+          const json = await response.json();
+          if (json?.error) errText = json.error;
+        } catch {
+          // ignore
+        }
+        return { success: false, error: errText };
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let resultSession: UnderstandingSessionDTO | undefined;
+      let streamError: string | undefined;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          try {
+            const ev = JSON.parse(line);
+            const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+            if (ev.type === "progress") {
+              setScanProgress({
+                step: ev.step,
+                totalSteps: ev.totalSteps,
+                percent: ev.percent,
+                label: ev.label,
+                detail: ev.detail,
+                elapsedSec,
+              });
+            } else if (ev.type === "done" && ev.session) {
+              resultSession = ev.session as UnderstandingSessionDTO;
+            } else if (ev.type === "error") {
+              streamError = ev.error || "Scan failed.";
+            }
+          } catch {
+            // ignore malformed chunk
           }
         }
-      } catch {
-        // retry on next interval
       }
-      setScanProgress((prev) => (prev ? { ...prev, elapsedSec } : prev));
-    }, 450);
 
-    return () => {
-      clearInterval(pollTimer);
-    };
+      if (streamError || !resultSession) {
+        return { success: false, error: streamError || "Scan did not complete." };
+      }
+      return { success: true, session: resultSession };
+    } finally {
+      clearInterval(elapsedTimer);
+    }
   };
 
   const runConnectPipeline = async (
@@ -654,23 +713,34 @@ export default function ConnectPage() {
       setSteps([]);
       setConnectedId(null);
       setScanProgress({
-        percent: 25,
-        label: "Importing CSV & Excel tables",
-        detail: `Parsing ${effectiveIncludedSheets.length} table(s), inferring PK/FK links, and building intelligence…`,
+        step: 1,
+        totalSteps: 4,
+        percent: 20,
+        label: "Parsing CSV & Excel Sheets",
+        detail: `Validating ${effectiveIncludedSheets.length} table(s) and inferring column types…`,
         elapsedSec: 0,
       });
       const startedAt = Date.now();
       const timer = setInterval(() => {
         const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
-        setScanProgress((prev) =>
-          prev
-            ? {
-                ...prev,
-                percent: Math.min(90, prev.percent + 4),
-                elapsedSec,
-              }
-            : prev
-        );
+        const step = elapsedSec < 3 ? 1 : elapsedSec < 7 ? 2 : elapsedSec < 12 ? 3 : 4;
+        const pct = Math.min(92, 20 + elapsedSec * 6);
+        const stageInfo =
+          step === 1
+            ? { label: "Parsing CSV & Excel Sheets", detail: "Reading sheet columns and rows…" }
+            : step === 2
+              ? { label: "Creating Isolated Tables", detail: "Loading rows into isolated PostgreSQL schema…" }
+              : step === 3
+                ? { label: "Inferring PK/FK Lineage", detail: "Mapping primary keys and cross-table joins…" }
+                : { label: "Building AI Docs & Vectors", detail: "Enriching schema dictionary & RAG index…" };
+        setScanProgress({
+          step,
+          totalSteps: 4,
+          percent: pct,
+          label: stageInfo.label,
+          detail: stageInfo.detail,
+          elapsedSec,
+        });
       }, 900);
       try {
         const res = await importSpreadsheetAction({
@@ -691,8 +761,10 @@ export default function ConnectPage() {
           return;
         }
         setScanProgress({
+          step: 4,
+          totalSteps: 4,
           percent: 100,
-          label: "Import complete",
+          label: "Import Complete",
           detail: "Opening workspace…",
           elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
         });
@@ -725,20 +797,13 @@ export default function ConnectPage() {
       setError(null);
       setSteps([]);
       setConnectedId(null);
-      const progressId = crypto.randomUUID();
-      const stopPolling = startLiveProgress(
-        progressId,
-        "Parsing SQL schema",
-        "Reading CREATE TABLE definitions and inferring relationships…"
-      );
       try {
-        const res = await connectAndScanForReviewAction({
+        const res = await streamScanForReview({
           name:
             connName.trim() ||
             schemaFileName?.replace(/\.(sql|ddl|txt)$/i, "") ||
             `${activeMeta.name} Schema`,
           ddl: schemaSql,
-          progressId,
           dialect:
             selectedDB === "postgresql"
               ? "postgres"
@@ -746,23 +811,15 @@ export default function ConnectPage() {
                 ? "mysql"
                 : "snowflake",
         });
-        stopPolling();
         if (!res.success || !res.session) {
           setScanProgress(null);
           setError(res.error || "Failed to parse and analyze SQL schema.");
           setIsConnecting(false);
           return;
         }
-        setScanProgress({
-          percent: 100,
-          label: "Ready for review",
-          detail: "Opening AI Understanding review…",
-          elapsedSec: 0,
-        });
         setIsConnecting(false);
         setReviewSession(res.session);
       } catch (err: unknown) {
-        stopPolling();
         setScanProgress(null);
         setError(err instanceof Error ? err.message : "Failed to parse and save the SQL schema.");
         setIsConnecting(false);
@@ -798,17 +855,18 @@ export default function ConnectPage() {
 
     setIsConnecting(true);
     setError(null);
-    const progressId = crypto.randomUUID();
-    const stopPolling = startLiveProgress(
-      progressId,
-      "Validating connection",
-      "Checking connection target and workspace access…"
-    );
+    setScanProgress({
+      step: 1,
+      totalSteps: 4,
+      percent: 10,
+      label: "Validating Connection",
+      detail: "Checking existing connections and database reachability…",
+      elapsedSec: 0,
+    });
 
     try {
       const check = await checkExistingConnectionAction(finalUri);
       if (check.exists) {
-        stopPolling();
         setScanProgress(null);
         setIsConnecting(false);
         setPendingUri(finalUri);
@@ -819,15 +877,14 @@ export default function ConnectPage() {
       // Proceed with scan if duplicate check fails unexpectedly
     }
 
-    // New DB -> Scan Metadata ONLY & slide into AI Understanding & Enrichment Panel!
+    // New DB -> Stream Scan Progress & AI Understanding Draft live!
     try {
-      const res = await connectAndScanForReviewAction({
+      const res = await streamScanForReview({
         name:
           connName.trim() ||
           `${activeMeta.name} — ${database.trim() || detectedEnv || "Source"}`,
         uri: finalUri,
         provider: selectedDB,
-        progressId,
         customNeo4j:
           showCustomNeo4j && neo4jUri.trim()
             ? {
@@ -838,23 +895,15 @@ export default function ConnectPage() {
               }
             : null,
       });
-      stopPolling();
       if (!res.success || !res.session) {
         setScanProgress(null);
         setError(res.error || "Could not scan database metadata.");
         setIsConnecting(false);
         return;
       }
-      setScanProgress({
-        percent: 100,
-        label: "Ready for review",
-        detail: "Opening AI Understanding review…",
-        elapsedSec: 0,
-      });
       setIsConnecting(false);
       setReviewSession(res.session);
     } catch (err: unknown) {
-      stopPolling();
       setScanProgress(null);
       setError(err instanceof Error ? err.message : "Failed to scan database metadata.");
       setIsConnecting(false);
@@ -2144,26 +2193,14 @@ export default function ConnectPage() {
         )}
 
         {isConnecting && scanProgress && (
-          <div className="rounded-xl border border-primary/30 bg-card/90 p-4 space-y-2.5 shadow-sm">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-foreground flex items-center gap-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
-                {scanProgress.label}
-              </span>
-              <span className="font-mono text-[11px] text-primary font-semibold tabular-nums">
-                {scanProgress.percent}% · {scanProgress.elapsedSec}s
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-primary transition-all duration-500 ease-out"
-                style={{ width: `${scanProgress.percent}%` }}
-              />
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              {scanProgress.detail}
-            </p>
-          </div>
+          <OnboardingProgressCard
+            progress={scanProgress}
+            stages={
+              inputMode === "spreadsheet"
+                ? ["Parse Sheets", "Create Tables", "PK/FK Lineage", "AI & Vectors"]
+                : ["Validate", "Scan Schema", "Save Snapshot", "AI Analysis"]
+            }
+          />
         )}
 
         {steps.length > 0 && (

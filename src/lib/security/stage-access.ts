@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/src/db";
-import { connectionRoles, connections, workspaceMembers } from "@/src/db/schema";
+import { connectionDepartments, connectionRoles, connections, workspaceMembers } from "@/src/db/schema";
 import {
   ALL_SIDEBAR_FEATURE_KEYS,
   mapStageNameToLegacyRole,
@@ -11,6 +11,7 @@ import { ensureRbacSchema } from "./rbac-schema";
 
 export type StageMembershipResolution = {
   roleName: string;
+  department: string | null;
   workspaceRole: WorkspaceRole;
   allowedFeatures: SidebarFeatureKey[];
 };
@@ -40,6 +41,7 @@ export async function resolveStageRbacMembership(
   if (!membership) return null;
 
   let roleName = membership.roleName || membership.role || "Member";
+  const department = membership.department?.trim() || null;
   let workspaceRole: WorkspaceRole = mapStageNameToLegacyRole(roleName);
   let allowedFeatures: SidebarFeatureKey[] = [...ALL_SIDEBAR_FEATURE_KEYS];
 
@@ -74,7 +76,27 @@ export async function resolveStageRbacMembership(
         Array.isArray(roleRow.allowedFeatures) ? roleRow.allowedFeatures : []
       ).filter((f): f is SidebarFeatureKey => validSet.has(f));
     }
+
+    // If member belongs to a department that defines custom RBAC features, apply those features
+    if (department) {
+      const [deptRow] = await db
+        .select()
+        .from(connectionDepartments)
+        .where(
+          and(
+            eq(connectionDepartments.connectionId, conn.id),
+            sql`LOWER(${connectionDepartments.name}) = ${department.toLowerCase()}`
+          )
+        )
+        .limit(1);
+      if (deptRow && Array.isArray(deptRow.allowedFeatures)) {
+        const validSet = new Set<string>(ALL_SIDEBAR_FEATURE_KEYS);
+        allowedFeatures = deptRow.allowedFeatures.filter(
+          (f): f is SidebarFeatureKey => validSet.has(f)
+        );
+      }
+    }
   }
 
-  return { roleName, workspaceRole, allowedFeatures };
+  return { roleName, department, workspaceRole, allowedFeatures };
 }
