@@ -24,6 +24,7 @@ export function NavigationProgress() {
   const [showSlowPill, setShowSlowPill] = useState(false);
 
   const activeRef = useRef(false);
+  const holdCountRef = useRef(0);
   const tricklerRef = useRef<number | null>(null);
   const finishTimerRef = useRef<number | null>(null);
   const slowTimerRef = useRef<number | null>(null);
@@ -83,15 +84,18 @@ export function NavigationProgress() {
     }, SLOW_NAV_LABEL_DELAY_MS);
 
     safetyTimerRef.current = window.setTimeout(() => {
+      holdCountRef.current = 0;
       finish();
     }, SAFETY_TIMEOUT_MS);
   };
 
-  // Finish when pathname or query string changes
+  // Finish when pathname or query string changes (unless a page holds the indicator until data is ready)
   useEffect(() => {
     if (prevRouteRef.current !== routeKey) {
       prevRouteRef.current = routeKey;
-      finish();
+      if (holdCountRef.current === 0) {
+        finish();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routeKey]);
@@ -137,16 +141,35 @@ export function NavigationProgress() {
     };
 
     const onNavStart = () => start();
-    const onNavDone = () => finish();
+    const onNavDone = () => {
+      holdCountRef.current = 0;
+      finish();
+    };
+    const onNavHold = () => {
+      holdCountRef.current += 1;
+      if (!activeRef.current) {
+        start();
+      }
+    };
+    const onNavRelease = () => {
+      holdCountRef.current = Math.max(0, holdCountRef.current - 1);
+      if (holdCountRef.current === 0) {
+        finish();
+      }
+    };
 
     document.addEventListener("click", onClick, true);
     window.addEventListener("datalens:nav-start", onNavStart);
     window.addEventListener("datalens:nav-done", onNavDone);
+    window.addEventListener("datalens:nav-hold", onNavHold);
+    window.addEventListener("datalens:nav-release", onNavRelease);
 
     return () => {
       document.removeEventListener("click", onClick, true);
       window.removeEventListener("datalens:nav-start", onNavStart);
       window.removeEventListener("datalens:nav-done", onNavDone);
+      window.removeEventListener("datalens:nav-hold", onNavHold);
+      window.removeEventListener("datalens:nav-release", onNavRelease);
       clearTimers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

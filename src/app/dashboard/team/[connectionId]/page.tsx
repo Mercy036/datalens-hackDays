@@ -25,7 +25,7 @@ import { DepartmentRbacBoard } from "@/src/components/dashboard/DepartmentRbacBo
 import { RbacStageBuilder } from "@/src/components/dashboard/RbacStageBuilder";
 import { CustomDashboardRbacManager } from "@/src/components/dashboard/CustomDashboardRbacManager";
 import {
-  addMemberAndAssignCustomDashboardAction,
+  addWorkspaceMemberToPoolAction,
   deleteCustomDashboardAction,
   getCustomDashboardRbacMatrixAction,
   updateCustomDashboardMembersAction,
@@ -933,19 +933,18 @@ export default function TeamCollaborationPage({
                   toast.success("Custom dashboard members updated.");
                   await load();
                 }}
-                onAddEmailAndAssign={async (dashboardId, email) => {
-                  const res = await addMemberAndAssignCustomDashboardAction(
-                    decodedId,
-                    dashboardId,
-                    email
-                  );
+                onAddMemberToPool={async (email) => {
+                  const res = await addWorkspaceMemberToPoolAction(decodedId, email);
                   if (!res.success) {
                     toast.error(res.error || "Failed to add member.");
                     return false;
                   }
                   window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
-                  window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
-                  toast.success(`Added ${email} to custom dashboard.`);
+                  toast.success(
+                    res.alreadyExists
+                      ? `${email} is already in the team list.`
+                      : `Added ${email} to the team list. Drag them onto any custom dashboard group.`
+                  );
                   await load();
                   return true;
                 }}
@@ -982,19 +981,18 @@ export default function TeamCollaborationPage({
               toast.success("Custom dashboard members updated.");
               await load();
             }}
-            onAddEmailAndAssign={async (dashboardId, email) => {
-              const res = await addMemberAndAssignCustomDashboardAction(
-                decodedId,
-                dashboardId,
-                email
-              );
+            onAddMemberToPool={async (email) => {
+              const res = await addWorkspaceMemberToPoolAction(decodedId, email);
               if (!res.success) {
                 toast.error(res.error || "Failed to add member.");
                 return false;
               }
               window.dispatchEvent(new CustomEvent("datalens:connections-updated"));
-              window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
-              toast.success(`Added ${email} to custom dashboard.`);
+              toast.success(
+                res.alreadyExists
+                  ? `${email} is already in the team list.`
+                  : `Added ${email} to the team list. Drag them onto any custom dashboard group.`
+              );
               await load();
               return true;
             }}

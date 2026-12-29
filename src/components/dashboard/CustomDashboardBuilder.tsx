@@ -176,10 +176,12 @@ export function CustomDashboardBuilder({
   const [rbacToggleOn, setRbacToggleOn] = useState(false);
   const [groupMembersMap, setGroupMembersMap] = useState<Record<string, string[]>>({});
   const [quickEmail, setQuickEmail] = useState("");
-  const [quickEmailGroups, setQuickEmailGroups] = useState<string[]>([]);
   const [pendingNewTeammates, setPendingNewTeammates] = useState<
     Array<{ email: string; groupIds: string[] }>
   >([]);
+  const [draggingMemberKey, setDraggingMemberKey] = useState<string | null>(null);
+  const [dragOverRbacGroupId, setDragOverRbacGroupId] = useState<string | null>(null);
+  const [activeRbacGroupId, setActiveRbacGroupId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -351,19 +353,53 @@ export function CustomDashboardBuilder({
       }
       return next;
     });
-    setQuickEmailGroups(namedGroups.map((g) => g.id));
+    setActiveRbacGroupId(namedGroups[0]?.id ?? null);
     setRbacToggleOn(connRbacEnabled);
     setRbacModalOpen(true);
   };
 
-  const toggleMemberForGroup = (groupId: string, memberId: string) => {
+  const assignMemberKeyToGroup = (memberKey: string, groupId: string) => {
+    if (memberKey.startsWith("new:")) {
+      const email = memberKey.slice(4);
+      setPendingNewTeammates((prev) =>
+        prev.map((t) =>
+          t.email === email
+            ? {
+                ...t,
+                groupIds: t.groupIds.includes(groupId)
+                  ? t.groupIds
+                  : [...t.groupIds, groupId],
+              }
+            : t
+        )
+      );
+      return;
+    }
+
     setGroupMembersMap((prev) => {
-      const current = prev[groupId] ?? [];
-      const next = current.includes(memberId)
-        ? current.filter((id) => id !== memberId)
-        : [...current, memberId];
-      return { ...prev, [groupId]: next };
+      const curr = prev[groupId] ?? [];
+      if (curr.includes(memberKey)) return prev;
+      return { ...prev, [groupId]: [...curr, memberKey] };
     });
+  };
+
+  const removeMemberKeyFromGroup = (memberKey: string, groupId: string) => {
+    if (memberKey.startsWith("new:")) {
+      const email = memberKey.slice(4);
+      setPendingNewTeammates((prev) =>
+        prev.map((t) =>
+          t.email === email
+            ? { ...t, groupIds: t.groupIds.filter((id) => id !== groupId) }
+            : t
+        )
+      );
+      return;
+    }
+
+    setGroupMembersMap((prev) => ({
+      ...prev,
+      [groupId]: (prev[groupId] ?? []).filter((id) => id !== memberKey),
+    }));
   };
 
   const handleAddQuickTeammate = () => {
@@ -372,28 +408,21 @@ export function CustomDashboardBuilder({
       toast.error("Enter a valid teammate email address.");
       return;
     }
-    // Check if already in existingMembers
     const existing = existingMembers.find((m) => m.email.toLowerCase() === clean);
     if (existing) {
-      setGroupMembersMap((prev) => {
-        const next = { ...prev };
-        for (const gid of quickEmailGroups) {
-          const curr = next[gid] ?? [];
-          if (!curr.includes(existing.id)) next[gid] = [...curr, existing.id];
-        }
-        return next;
-      });
       setQuickEmail("");
-      toast.success(`Assigned existing member ${clean}.`);
+      toast.info(`${clean} is already in the team list below — drag them onto any group.`);
+      return;
+    }
+    if (pendingNewTeammates.some((t) => t.email === clean)) {
+      setQuickEmail("");
+      toast.info(`${clean} is already in the team list below — drag them onto any group.`);
       return;
     }
 
-    setPendingNewTeammates((prev) => {
-      const filtered = prev.filter((t) => t.email !== clean);
-      return [...filtered, { email: clean, groupIds: [...quickEmailGroups] }];
-    });
+    setPendingNewTeammates((prev) => [...prev, { email: clean, groupIds: [] }]);
     setQuickEmail("");
-    toast.success(`Added ${clean} to selected dashboard group(s).`);
+    toast.success(`Added ${clean} to the team list. Drag them onto any group to grant access.`);
   };
 
   const handleConfirmCreate = async () => {
@@ -409,14 +438,12 @@ export function CustomDashboardBuilder({
     setSubmitting(true);
     try {
       const groupIndexById = new Map(readyGroups.map((g, idx) => [g.id, idx]));
-      const newTeammatesPayload = pendingNewTeammates
-        .map((t) => ({
-          email: t.email,
-          groupIndexes: t.groupIds
-            .map((gid) => groupIndexById.get(gid))
-            .filter((idx): idx is number => idx !== undefined),
-        }))
-        .filter((t) => t.groupIndexes.length > 0);
+      const newTeammatesPayload = pendingNewTeammates.map((t) => ({
+        email: t.email,
+        groupIndexes: t.groupIds
+          .map((gid) => groupIndexById.get(gid))
+          .filter((idx): idx is number => idx !== undefined),
+      }));
 
       const res = await createCustomDashboardsBatchAction({
         connectionId,
@@ -980,17 +1007,18 @@ export function CustomDashboardBuilder({
 
             {rbacToggleOn && (
               <div className="space-y-4 animate-in fade-in-0 duration-150">
-                {/* Quick-add teammate email if needed */}
-                <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                {/* Team Members Roster (Present + Newly Added — Drag & Drop to Groups) */}
+                <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold flex items-center gap-1.5">
                       <UserPlus className="w-3.5 h-3.5 text-primary" />
                       Team Members ({existingMembers.length + pendingNewTeammates.length})
                     </p>
                     <span className="text-[10.5px] text-muted-foreground">
-                      Select members below or invite by email
+                      Drag &amp; drop members onto any group below (or click to add to active group)
                     </span>
                   </div>
+
                   <div className="flex flex-col sm:flex-row gap-2">
                     <Input
                       type="email"
@@ -1017,151 +1045,261 @@ export function CustomDashboardBuilder({
                       Add Member
                     </Button>
                   </div>
-                  {pendingNewTeammates.length > 0 && (
+
+                  {existingMembers.length === 0 && pendingNewTeammates.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No team members added yet. Add a teammate email above, then drag them onto the dashboard group(s) they belong to.
+                    </p>
+                  ) : (
                     <div className="flex flex-wrap gap-1.5">
-                      {pendingNewTeammates.map((t) => (
-                        <span
-                          key={t.email}
-                          className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary"
-                        >
-                          {t.email}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPendingNewTeammates((prev) =>
-                                prev.filter((item) => item.email !== t.email)
-                              )
-                            }
-                            className="hover:text-destructive"
+                      {existingMembers.map((m) => {
+                        const assignedCount = Object.values(groupMembersMap).filter((ids) =>
+                          ids.includes(m.id)
+                        ).length;
+                        return (
+                          <div
+                            key={m.id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData("text/datalens-member", m.id);
+                              e.dataTransfer.effectAllowed = "copy";
+                              setDraggingMemberKey(m.id);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingMemberKey(null);
+                              setDragOverRbacGroupId(null);
+                            }}
+                            onClick={() => {
+                              if (activeRbacGroupId) {
+                                assignMemberKeyToGroup(m.id, activeRbacGroupId);
+                              }
+                            }}
+                            title="Drag onto a dashboard group below or click to add to the selected group"
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-grab active:cursor-grabbing select-none transition-all",
+                              assignedCount > 0
+                                ? "border-primary/40 bg-primary/10 text-foreground"
+                                : "border-border/70 bg-background/85 text-foreground hover:border-primary/40",
+                              draggingMemberKey === m.id && "opacity-55 scale-[0.97]"
+                            )}
                           >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      ))}
+                            <GripVertical className="w-3 h-3 text-muted-foreground/60 shrink-0" />
+                            <span>{m.email}</span>
+                            <span className="text-[9.5px] text-muted-foreground">({m.roleName})</span>
+                            {assignedCount > 0 && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-primary text-primary-foreground text-[9px] tabular-nums">
+                                {assignedCount}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {pendingNewTeammates.map((t) => {
+                        const memberKey = `new:${t.email}`;
+                        return (
+                          <div
+                            key={t.email}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData("text/datalens-member", memberKey);
+                              e.dataTransfer.effectAllowed = "copy";
+                              setDraggingMemberKey(memberKey);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingMemberKey(null);
+                              setDragOverRbacGroupId(null);
+                            }}
+                            onClick={() => {
+                              if (activeRbacGroupId) {
+                                assignMemberKeyToGroup(memberKey, activeRbacGroupId);
+                              }
+                            }}
+                            title="Drag onto a dashboard group below or click to add to the selected group"
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium cursor-grab active:cursor-grabbing select-none transition-all",
+                              t.groupIds.length > 0
+                                ? "border-emerald-500/45 bg-emerald-500/12 text-foreground"
+                                : "border-border/70 bg-background/85 text-foreground hover:border-primary/40",
+                              draggingMemberKey === memberKey && "opacity-55 scale-[0.97]"
+                            )}
+                          >
+                            <GripVertical className="w-3 h-3 text-muted-foreground/60 shrink-0" />
+                            <span>{t.email}</span>
+                            <span className="text-[9.5px] text-emerald-600 dark:text-emerald-400">
+                              (new)
+                            </span>
+                            {t.groupIds.length > 0 && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-white text-[9px] tabular-nums">
+                                {t.groupIds.length}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingNewTeammates((prev) =>
+                                  prev.filter((item) => item.email !== t.email)
+                                );
+                              }}
+                              className="ml-0.5 text-muted-foreground hover:text-destructive"
+                              title={`Remove ${t.email} from pending list`}
+                              aria-label={`Remove ${t.email}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
 
-                {/* Per-Dashboard Group Member Assignment */}
+                {/* Per-Dashboard Group Drop Zones */}
                 <div className="space-y-2.5">
                   <p className="text-xs font-semibold flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-primary" />
-                    Assign Team Members to Custom Dashboard Groups
+                    Dashboard Groups — Drop Members Here
                   </p>
 
                   {groups
                     .filter((g) => g.name.trim().length > 0 && g.tables.length > 0)
                     .map((g, idx) => {
                       const assignedIds = groupMembersMap[g.id] ?? [];
-                      const accent = GROUP_ACCENTS[idx % GROUP_ACCENTS.length];
+                      const assignedExisting = existingMembers.filter((m) =>
+                        assignedIds.includes(m.id)
+                      );
                       const pendingForGroup = pendingNewTeammates.filter((t) =>
                         t.groupIds.includes(g.id)
                       );
+                      const accent = GROUP_ACCENTS[idx % GROUP_ACCENTS.length];
+                      const isDragOver = dragOverRbacGroupId === g.id;
+                      const isActiveTarget = activeRbacGroupId === g.id;
 
                       return (
                         <div
                           key={g.id}
-                          className="rounded-xl border border-border/70 bg-card/70 p-3.5 space-y-2.5"
+                          onClick={() => setActiveRbacGroupId(g.id)}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = "copy";
+                            setDragOverRbacGroupId(g.id);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverRbacGroupId === g.id) setDragOverRbacGroupId(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const memberKey =
+                              e.dataTransfer.getData("text/datalens-member") || draggingMemberKey;
+                            setDragOverRbacGroupId(null);
+                            setDraggingMemberKey(null);
+                            if (memberKey) {
+                              assignMemberKeyToGroup(memberKey, g.id);
+                            }
+                          }}
+                          className={cn(
+                            "rounded-xl border p-3.5 space-y-2.5 transition-all cursor-pointer",
+                            isDragOver
+                              ? "border-primary ring-2 ring-primary/30 bg-primary/[0.06]"
+                              : isActiveTarget
+                                ? "border-primary/45 bg-card/90"
+                                : "border-border/70 bg-card/70 hover:border-border"
+                          )}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               <span className={cn("w-2 h-2 rounded-full", accent.dot)} />
                               <span className="text-xs font-semibold">{g.name}</span>
                               <span className="text-[10.5px] text-muted-foreground">
-                                ({g.tables.length} table{g.tables.length !== 1 ? "s" : ""})
+                                ({assignedExisting.length + pendingForGroup.length} member
+                                {assignedExisting.length + pendingForGroup.length !== 1 ? "s" : ""})
                               </span>
                             </div>
 
-                            {existingMembers.length > 0 && (
-                              <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              {isActiveTarget && (
+                                <span className="text-[9.5px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
+                                  Click target
+                                </span>
+                              )}
+                              {(assignedExisting.length > 0 || pendingForGroup.length > 0) && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setGroupMembersMap((prev) => ({
-                                      ...prev,
-                                      [g.id]: existingMembers.map((m) => m.id),
-                                    }))
-                                  }
-                                  className="text-[10px] px-2 py-0.5 rounded border border-border/70 hover:bg-secondary text-muted-foreground hover:text-foreground"
-                                >
-                                  Select All
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setGroupMembersMap((prev) => ({
-                                      ...prev,
-                                      [g.id]: [],
-                                    }))
-                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setGroupMembersMap((prev) => ({ ...prev, [g.id]: [] }));
+                                    setPendingNewTeammates((prev) =>
+                                      prev.map((t) => ({
+                                        ...t,
+                                        groupIds: t.groupIds.filter((id) => id !== g.id),
+                                      }))
+                                    );
+                                  }}
                                   className="text-[10px] px-2 py-0.5 rounded border border-border/70 hover:bg-secondary text-muted-foreground hover:text-foreground"
                                 >
                                   Clear
                                 </button>
-                              </div>
-                            )}
+                              )}
+                            </div>
                           </div>
 
-                          {existingMembers.length === 0 && pendingForGroup.length === 0 ? (
-                            <p className="text-[11px] text-muted-foreground">
-                              No team members present yet. Add an email above or configure members later in the RBAC page.
-                            </p>
-                          ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {existingMembers.map((m) => {
-                                const selected = assignedIds.includes(m.id);
-                                return (
-                                  <button
+                          <div
+                            className={cn(
+                              "min-h-[52px] rounded-lg border border-dashed p-2.5 flex flex-wrap items-center gap-1.5 transition-colors",
+                              isDragOver
+                                ? "border-primary bg-primary/[0.04]"
+                                : "border-border/60 bg-background/55"
+                            )}
+                          >
+                            {assignedExisting.length === 0 && pendingForGroup.length === 0 ? (
+                              <span className="text-[11px] text-muted-foreground/80">
+                                Drag team members here to grant access to {g.name}
+                              </span>
+                            ) : (
+                              <>
+                                {assignedExisting.map((m) => (
+                                  <span
                                     key={m.id}
-                                    type="button"
-                                    onClick={() => toggleMemberForGroup(g.id, m.id)}
-                                    className={cn(
-                                      "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-all",
-                                      selected
-                                        ? "border-primary/45 bg-primary/12 text-foreground"
-                                        : "border-border/60 bg-background/70 text-muted-foreground hover:text-foreground"
-                                    )}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-primary/35 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-foreground"
                                   >
-                                    <span
-                                      className={cn(
-                                        "w-3.5 h-3.5 rounded flex items-center justify-center border",
-                                        selected
-                                          ? "bg-primary border-primary text-primary-foreground"
-                                          : "border-border"
-                                      )}
+                                    <span>{m.email}</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        removeMemberKeyFromGroup(m.id, g.id);
+                                      }}
+                                      className="ml-0.5 rounded p-0.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                                      title={`Remove ${m.email} from ${g.name}`}
+                                      aria-label={`Remove ${m.email} from ${g.name}`}
                                     >
-                                      {selected && <Check className="w-2.5 h-2.5" />}
-                                    </span>
-                                    <span>{m.name || m.email}</span>
-                                    <span className="text-[9.5px] opacity-70">({m.roleName})</span>
-                                  </button>
-                                );
-                              })}
-                              {pendingForGroup.map((t) => (
-                                <button
-                                  key={t.email}
-                                  type="button"
-                                  onClick={() =>
-                                    setPendingNewTeammates((prev) =>
-                                      prev.map((item) =>
-                                        item.email === t.email
-                                          ? {
-                                              ...item,
-                                              groupIds: item.groupIds.filter((id) => id !== g.id),
-                                            }
-                                          : item
-                                      )
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                                >
-                                  <Check className="w-3 h-3" />
-                                  {t.email}
-                                  <span className="text-[9.5px] opacity-75">(new)</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ))}
+                                {pendingForGroup.map((t) => (
+                                  <span
+                                    key={t.email}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-foreground"
+                                  >
+                                    <span>{t.email}</span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        removeMemberKeyFromGroup(`new:${t.email}`, g.id);
+                                      }}
+                                      className="ml-0.5 rounded p-0.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                                      title={`Remove ${t.email} from ${g.name}`}
+                                      aria-label={`Remove ${t.email} from ${g.name}`}
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1170,7 +1308,7 @@ export function CustomDashboardBuilder({
                 <div className="rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-muted-foreground">
                   <KeyRound className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
                   <span>
-                    Members only see the custom dashboards checked for their account. You can edit custom dashboard members anytime from the <strong>Team &amp; Governance (RBAC)</strong> page.
+                    Members only see the custom dashboards in their assigned group. You can drag-and-drop or remove members anytime from the <strong>Team &amp; Governance (RBAC)</strong> page.
                   </span>
                 </div>
               </div>

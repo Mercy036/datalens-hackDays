@@ -126,7 +126,7 @@ export function AiDashboardWorkspace({
   const [sectionFilter, setSectionFilter] = useState<DashboardSection | "all">("all");
   const [refreshTick, setRefreshTick] = useState(0);
   const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
-  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchLoading, setBatchLoading] = useState(true);
   const [focusOpen, setFocusOpen] = useState(false);
   const [architectOpen, setArchitectOpen] = useState(false);
   const [schemaLoading, setSchemaLoading] = useState(false);

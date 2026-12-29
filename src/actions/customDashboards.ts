@@ -926,6 +926,104 @@ export async function updateCustomDashboardMembersAction(
 }
 
 /**
+ * Adds a teammate by email to the connection's member pool WITHOUT automatically assigning them to any custom dashboard group.
+ */
+export async function addWorkspaceMemberToPoolAction(
+  connectionId: string,
+  email: string
+): Promise<{ success: boolean; member?: CustomDashboardMemberSummary; alreadyExists?: boolean; error?: string }> {
+  try {
+    await ensureRbacSchema();
+    const resolved = await resolveAuthorizedConnection(connectionId);
+    if (!resolved || !resolved.isOwner) {
+      return { success: false, error: "Only the connection owner can add members." };
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return { success: false, error: "Enter a valid email address." };
+    }
+
+    const sessionUserId = resolved.userId ?? (await getCurrentSessionUserId());
+
+    const [existing] = await db
+      .select()
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.connectionId, resolved.id),
+          sql`LOWER(${workspaceMembers.email}) = ${cleanEmail}`
+        )
+      )
+      .limit(1);
+
+    if (existing) {
+      return {
+        success: true,
+        alreadyExists: true,
+        member: {
+          id: existing.id,
+          email: existing.email,
+          name: null,
+          roleName: existing.roleName || existing.role || "Member",
+          department: existing.department ?? null,
+          joined: Boolean(existing.userId),
+        },
+      };
+    }
+
+    let defaultRoleId: string | null = null;
+    let roleName = "Member";
+    if (!resolved.isDemo) {
+      const [firstStage] = await db
+        .select()
+        .from(connectionRoles)
+        .where(eq(connectionRoles.connectionId, resolved.id))
+        .orderBy(asc(connectionRoles.sortOrder))
+        .limit(1);
+      if (firstStage) {
+        defaultRoleId = firstStage.id;
+        roleName = firstStage.name;
+      }
+    }
+
+    const memberId = crypto.randomUUID();
+    await db.insert(workspaceMembers).values({
+      id: memberId,
+      connectionId: resolved.id,
+      email: cleanEmail,
+      role: mapStageNameToLegacyRole(roleName),
+      roleId: defaultRoleId,
+      roleName,
+      invitedBy: sessionUserId ?? null,
+    });
+
+    revalidatePath("/dashboard");
+    if (!resolved.isDemo) {
+      revalidatePath(`/dashboard/team/${resolved.id}`);
+    }
+
+    return {
+      success: true,
+      alreadyExists: false,
+      member: {
+        id: memberId,
+        email: cleanEmail,
+        name: null,
+        roleName,
+        department: null,
+        joined: false,
+      },
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
  * Adds a teammate by email (if not already present) and assigns them to a custom dashboard group.
  */
 export async function addMemberAndAssignCustomDashboardAction(

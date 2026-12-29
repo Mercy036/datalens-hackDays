@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -111,9 +111,18 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
   const [sectionFilter, setSectionFilter] = useState<DashboardSection | "all">("all");
   const [refreshTick, setRefreshTick] = useState(0);
   const [widgetResults, setWidgetResults] = useState<Record<string, WidgetExecutionResult>>({});
-  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchLoading, setBatchLoading] = useState(true);
+  const [initialReady, setInitialReady] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const navReleasedRef = useRef(false);
+
+  const releaseNavHold = useCallback(() => {
+    if (!navReleasedRef.current) {
+      navReleasedRef.current = true;
+      window.dispatchEvent(new Event("datalens:nav-release"));
+    }
+  }, []);
 
   const applyDashboardResponse = useCallback(
     (res: Awaited<ReturnType<typeof getCustomDashboardByIdAction>>) => {
@@ -122,7 +131,10 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
         setAccessRestricted(Boolean(res.accessRestricted));
         setAllowedDashboards(res.allowedDashboards ?? []);
         setError(res.error || "Unable to load custom dashboard.");
+        setBatchLoading(false);
         setLoading(false);
+        setInitialReady(true);
+        releaseNavHold();
         return;
       }
 
@@ -132,6 +144,7 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
       setAssignedMemberCount(res.assignedMemberIds?.length ?? 0);
       setFilterValues({});
       setSectionFilter("all");
+      setBatchLoading(true);
       try {
         localStorage.setItem("last_connection_id", res.dashboard.connectionId);
       } catch {
@@ -139,18 +152,33 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
       }
       setLoading(false);
     },
-    []
+    [releaseNavHold]
   );
 
   useEffect(() => {
     let cancelled = false;
-    getCustomDashboardByIdAction(dashboardId).then((res) => {
-      if (!cancelled) applyDashboardResponse(res);
-    });
+    navReleasedRef.current = false;
+    window.dispatchEvent(new Event("datalens:nav-hold"));
+
+    getCustomDashboardByIdAction(dashboardId)
+      .then((res) => {
+        if (!cancelled) applyDashboardResponse(res);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Unable to load custom dashboard.");
+          setBatchLoading(false);
+          setLoading(false);
+          setInitialReady(true);
+          releaseNavHold();
+        }
+      });
+
     return () => {
       cancelled = true;
+      releaseNavHold();
     };
-  }, [dashboardId, applyDashboardResponse]);
+  }, [dashboardId, applyDashboardResponse, releaseNavHold]);
 
   const activeFiltersJson = useMemo(() => JSON.stringify(filterValues), [filterValues]);
 
@@ -181,7 +209,11 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
         setError(err instanceof Error ? err.message : "Failed to execute dashboard widgets.");
       })
       .finally(() => {
-        if (!cancelled) setBatchLoading(false);
+        if (!cancelled) {
+          setBatchLoading(false);
+          setInitialReady(true);
+          releaseNavHold();
+        }
       });
 
     return () => {
@@ -255,17 +287,38 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
     filterId: string,
     patch: Partial<{ from: string; to: string; value: string }>
   ) => {
+    setBatchLoading(true);
     setFilterValues((prev) => ({
       ...prev,
       [filterId]: { ...(prev[filterId] ?? {}), ...patch },
     }));
   };
 
-  if (loading) {
+  if (loading || !initialReady) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
-        <Loader2 className="w-5 h-5 animate-spin text-primary" />
-        <span>Loading custom dashboard…</span>
+      <div className="space-y-6">
+        <div className="rounded-2xl border border-border/60 bg-card/60 p-6 flex items-center gap-3">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-500 shrink-0" />
+          <div>
+            <p className="text-sm font-semibold text-foreground">
+              Loading custom dashboard &amp; live charts…
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Executing read-only queries for your assigned table group
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 1, 1, 1, 2, 2, 2, 2].map((span, idx) => (
+            <div
+              key={idx}
+              className={cn(
+                "rounded-2xl border border-border/50 bg-card/40 p-5 animate-pulse",
+                span === 2 ? "lg:col-span-2 h-72" : "lg:col-span-1 h-32"
+              )}
+            />
+          ))}
+        </div>
       </div>
     );
   }
@@ -506,7 +559,10 @@ export function CustomDashboardViewer({ dashboardId }: { dashboardId: string }) 
                 {activeFilterCount > 0 && (
                   <button
                     type="button"
-                    onClick={() => setFilterValues({})}
+                    onClick={() => {
+                      setBatchLoading(true);
+                      setFilterValues({});
+                    }}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground px-2 py-1 rounded-md hover:bg-secondary/60"
                   >
                     <X className="w-3 h-3" />
