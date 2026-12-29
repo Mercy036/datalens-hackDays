@@ -199,6 +199,7 @@ export async function getCustomDashboardBuilderContextAction(connectionId: strin
       title: string;
       groupName: string;
       assignedTables: string[];
+      memberIds: string[];
     }>;
   };
   error?: string;
@@ -261,7 +262,7 @@ export async function getCustomDashboardBuilderContextAction(connectionId: strin
       }
     }
 
-    const [members, existingRows] = await Promise.all([
+    const [members, existingRows, memberLinks] = await Promise.all([
       listConnectionMemberSummaries(resolved.id),
       db
         .select()
@@ -273,7 +274,18 @@ export async function getCustomDashboardBuilderContextAction(connectionId: strin
           )
         )
         .orderBy(asc(aiDashboards.createdAt)),
+      db
+        .select()
+        .from(customDashboardMembers)
+        .where(eq(customDashboardMembers.connectionId, resolved.id)),
     ]);
+
+    const memberIdsByDash = new Map<string, string[]>();
+    for (const link of memberLinks) {
+      const list = memberIdsByDash.get(link.dashboardId) ?? [];
+      list.push(link.memberId);
+      memberIdsByDash.set(link.dashboardId, list);
+    }
 
     return {
       success: true,
@@ -291,6 +303,7 @@ export async function getCustomDashboardBuilderContextAction(connectionId: strin
           title: r.title,
           groupName: r.groupName || r.title,
           assignedTables: Array.isArray(r.assignedTables) ? r.assignedTables : [],
+          memberIds: memberIdsByDash.get(r.id) ?? [],
         })),
       },
     };
@@ -303,6 +316,7 @@ export async function getCustomDashboardBuilderContextAction(connectionId: strin
 }
 
 export type CreateCustomDashboardGroupInput = {
+  existingId?: string;
   name: string;
   description?: string;
   tables: string[];
@@ -310,12 +324,13 @@ export type CreateCustomDashboardGroupInput = {
 };
 
 /**
- * Enables RBAC for security, generates table-scoped custom dashboards for each group,
+ * Enables RBAC for security, creates or updates table-scoped custom dashboards for each group,
  * and saves member access permissions for each group.
  */
 export async function createCustomDashboardsBatchAction(input: {
   connectionId: string;
   enableRbac: boolean;
+  syncExisting?: boolean;
   groups: CreateCustomDashboardGroupInput[];
   newTeammates?: Array<{ email: string; groupIndexes: number[] }>;
 }): Promise<{
@@ -471,6 +486,17 @@ export async function createCustomDashboardsBatchAction(input: {
 
     const createdDashboards: SidebarCustomDashboardItem[] = [];
     const now = new Date();
+    const existingRowsOnConn = await db
+      .select({ id: aiDashboards.id })
+      .from(aiDashboards)
+      .where(
+        and(
+          eq(aiDashboards.connectionId, resolved.id),
+          eq(aiDashboards.isCustomGroup, true)
+        )
+      );
+    const existingIdSet = new Set(existingRowsOnConn.map((r) => r.id));
+    const keptExistingIds = new Set<string>();
 
     for (let idx = 0; idx < validGroups.length; idx++) {
       const group = validGroups[idx];
@@ -494,22 +520,51 @@ export async function createCustomDashboardsBatchAction(input: {
         customDescription,
       });
 
-      const dashboardId = crypto.randomUUID();
-      await db.insert(aiDashboards).values({
-        id: dashboardId,
-        connectionId: resolved.id,
-        userId: sessionUserId ?? null,
-        title: cleanName,
-        description: spec.description,
-        prompt: `Custom dashboard group: ${cleanName} (${normalizedTables.join(", ")})`,
-        spec,
-        isDefault: false,
-        isCustomGroup: true,
-        groupName: cleanName,
-        assignedTables: normalizedTables,
-        createdAt: now,
-        updatedAt: now,
-      });
+      const isUpdatingExisting = Boolean(
+        group.existingId && existingIdSet.has(group.existingId)
+      );
+      const dashboardId = isUpdatingExisting ? group.existingId! : crypto.randomUUID();
+
+      if (isUpdatingExisting) {
+        keptExistingIds.add(dashboardId);
+        await db
+          .update(aiDashboards)
+          .set({
+            title: cleanName,
+            description: spec.description,
+            prompt: `Custom dashboard group: ${cleanName} (${normalizedTables.join(", ")})`,
+            spec,
+            groupName: cleanName,
+            assignedTables: normalizedTables,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(aiDashboards.id, dashboardId),
+              eq(aiDashboards.connectionId, resolved.id),
+              eq(aiDashboards.isCustomGroup, true)
+            )
+          );
+        await db
+          .delete(customDashboardMembers)
+          .where(eq(customDashboardMembers.dashboardId, dashboardId));
+      } else {
+        await db.insert(aiDashboards).values({
+          id: dashboardId,
+          connectionId: resolved.id,
+          userId: sessionUserId ?? null,
+          title: cleanName,
+          description: spec.description,
+          prompt: `Custom dashboard group: ${cleanName} (${normalizedTables.join(", ")})`,
+          spec,
+          isDefault: false,
+          isCustomGroup: true,
+          groupName: cleanName,
+          assignedTables: normalizedTables,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
 
       const mergedMemberIds = Array.from(
         new Set([
@@ -530,6 +585,7 @@ export async function createCustomDashboardsBatchAction(input: {
           .onConflictDoNothing();
       }
 
+      revalidatePath(`/dashboard/custom/${dashboardId}`);
       createdDashboards.push({
         id: dashboardId,
         connectionId: resolved.id,
@@ -538,6 +594,22 @@ export async function createCustomDashboardsBatchAction(input: {
         assignedTables: normalizedTables,
         widgetCount: spec.widgets.length,
       });
+    }
+
+    // Delete any custom dashboard groups that the user removed during editing
+    if (input.syncExisting) {
+      const idsToDelete = Array.from(existingIdSet).filter((id) => !keptExistingIds.has(id));
+      if (idsToDelete.length > 0) {
+        await db
+          .delete(aiDashboards)
+          .where(
+            and(
+              eq(aiDashboards.connectionId, resolved.id),
+              eq(aiDashboards.isCustomGroup, true),
+              inArray(aiDashboards.id, idsToDelete)
+            )
+          );
+      }
     }
 
     // Invalidate caches for owner and all members

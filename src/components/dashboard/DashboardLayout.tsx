@@ -25,6 +25,7 @@ import {
   GitCommitHorizontal,
   Layers,
   Loader2,
+  Pencil,
   Plug,
   Sigma,
   Users,
@@ -764,8 +765,17 @@ const DashboardLayoutShell = ({
                                 href={`/dashboard/custom?connectionId=${encodeURIComponent(lastConnId)}`}
                                 className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-primary hover:bg-primary/10 transition-colors mt-1 border-t border-border/50 pt-1.5"
                               >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Create Custom</span>
+                                {hasCustomDashboards ? (
+                                  <>
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Edit Custom Dashboard</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Create Custom</span>
+                                  </>
+                                )}
                               </Link>
                             )}
                           </div>
@@ -884,8 +894,17 @@ const DashboardLayoutShell = ({
                                   : "text-primary/85 hover:text-primary hover:bg-primary/10"
                               )}
                             >
-                              <Plus className="w-3 h-3 shrink-0" />
-                              <span className="truncate">Create Custom</span>
+                              {hasCustomDashboards ? (
+                                <>
+                                  <Pencil className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">Edit Custom Dashboard</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Plus className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">Create Custom</span>
+                                </>
+                              )}
                             </Link>
                           )}
                         </div>

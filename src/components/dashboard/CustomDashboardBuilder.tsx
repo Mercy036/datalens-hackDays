@@ -19,7 +19,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Table2,
   Trash2,
   TrendingUp,
@@ -74,6 +73,7 @@ const GROUP_ACCENTS = [
 
 type DraftGroup = {
   id: string;
+  existingId?: string;
   name: string;
   tables: string[];
 };
@@ -150,12 +150,11 @@ export function CustomDashboardBuilder({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [connectionName, setConnectionName] = useState("");
   const [isDemo, setIsDemo] = useState(false);
   const [schemaContext, setSchemaContext] = useState<SchemaExplorerSummary | null>(null);
   const [existingMembers, setExistingMembers] = useState<CustomDashboardMemberSummary[]>([]);
   const [connRbacEnabled, setConnRbacEnabled] = useState(false);
-  const [existingCustomCount, setExistingCustomCount] = useState(0);
+  const [isEditMode, setIsEditMode] = useState(false);
 
   // Sidebar table search & filter
   const [tableSearch, setTableSearch] = useState("");
@@ -199,13 +198,37 @@ export function CustomDashboardBuilder({
         setError(res.error || "Unable to load schema tables for custom dashboards.");
         setSchemaContext(null);
       } else {
-        setConnectionName(res.data.connectionName);
         setIsDemo(res.data.isDemo);
         setSchemaContext(res.data.schemaContext);
         setExistingMembers(res.data.members);
         setConnRbacEnabled(res.data.rbacEnabled);
         setRbacToggleOn(res.data.rbacEnabled);
-        setExistingCustomCount(res.data.existingCustomDashboards.length);
+
+        const existing = res.data.existingCustomDashboards;
+        if (existing.length > 0) {
+          setIsEditMode(true);
+          setGroups(
+            existing.map((d) => ({
+              id: d.id,
+              existingId: d.id,
+              name: d.groupName || d.title,
+              tables: d.assignedTables ?? [],
+            }))
+          );
+          setActiveGroupId(existing[0].id);
+          const nextMap: Record<string, string[]> = {};
+          for (const d of existing) {
+            nextMap[d.id] = d.memberIds ?? [];
+          }
+          setGroupMembersMap(nextMap);
+          setPendingNewTeammates([]);
+        } else {
+          setIsEditMode(false);
+          setGroups([{ id: "group-1", name: "Labs", tables: [] }]);
+          setActiveGroupId("group-1");
+          setGroupMembersMap({});
+          setPendingNewTeammates([]);
+        }
       }
       setLoading(false);
     },
@@ -447,7 +470,9 @@ export function CustomDashboardBuilder({
       const res = await createCustomDashboardsBatchAction({
         connectionId,
         enableRbac: true,
+        syncExisting: isEditMode,
         groups: readyGroups.map((g) => ({
+          existingId: g.existingId,
           name: g.name.trim(),
           tables: g.tables,
           memberIds: groupMembersMap[g.id] ?? [],
@@ -456,7 +481,7 @@ export function CustomDashboardBuilder({
       });
 
       if (!res.success || !res.dashboards || res.dashboards.length === 0) {
-        toast.error(res.error || "Failed to create custom dashboards.");
+        toast.error(res.error || "Failed to save custom dashboards.");
         setSubmitting(false);
         return;
       }
@@ -465,12 +490,14 @@ export function CustomDashboardBuilder({
       window.dispatchEvent(new CustomEvent("datalens:custom-dashboards-updated"));
 
       toast.success(
-        `Created ${res.dashboards.length} custom dashboard${res.dashboards.length > 1 ? "s" : ""} with RBAC security enabled!`
+        isEditMode
+          ? `Saved changes across ${res.dashboards.length} custom dashboard${res.dashboards.length > 1 ? "s" : ""}!`
+          : `Created ${res.dashboards.length} custom dashboard${res.dashboards.length > 1 ? "s" : ""} with RBAC security enabled!`
       );
       setRbacModalOpen(false);
       router.push(`/dashboard/custom/${encodeURIComponent(res.dashboards[0].id)}`);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to create dashboards.");
+      toast.error(err instanceof Error ? err.message : "Failed to save dashboards.");
       setSubmitting(false);
     }
   };
@@ -483,8 +510,8 @@ export function CustomDashboardBuilder({
     <div className="space-y-5">
       {/* Top Studio Header */}
       <div className="rounded-2xl border border-border/70 bg-gradient-to-br from-card via-card/90 to-primary/[0.04] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="space-y-1.5">
+          <div>
             <Link
               href="/dashboard"
               className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground px-2.5 py-1 rounded-lg border border-border/60 bg-background/60 transition-colors"
@@ -492,22 +519,9 @@ export function CustomDashboardBuilder({
               <ArrowLeft className="w-3.5 h-3.5" />
               Dashboard
             </Link>
-            <span className="inline-flex items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2.5 py-0.5 text-[10.5px] font-semibold text-primary">
-              <Sparkles className="w-3 h-3" /> Custom Dashboard Studio
-            </span>
-            {connectionName && (
-              <span className="text-[11px] font-medium text-foreground/80">
-                {connectionName}
-              </span>
-            )}
-            {existingCustomCount > 0 && (
-              <span className="text-[11px] text-muted-foreground">
-                {existingCustomCount} existing custom dashboard{existingCustomCount !== 1 ? "s" : ""}
-              </span>
-            )}
           </div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-            Create Custom Dashboards
+            {isEditMode ? "Edit Custom Dashboards" : "Create Custom Dashboards"}
           </h1>
           <p className="text-xs text-muted-foreground max-w-2xl">
             Organize tables into dedicated dashboard groups (such as Labs, Inventory, Stock, or Miscellaneous). Drag or click tables from the sidebar into each group to automatically generate tailored charts and enforce RBAC access.
@@ -528,7 +542,7 @@ export function CustomDashboardBuilder({
             className="h-9 px-5 rounded-full gap-2 font-semibold shadow-sm"
           >
             <LayoutGrid className="w-4 h-4" />
-            Create
+            {isEditMode ? "Save Changes" : "Create"}
             {readyGroupsCount > 0 && (
               <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-primary-foreground/20 text-[10px] tabular-nums">
                 {readyGroupsCount}
@@ -1319,12 +1333,14 @@ export function CustomDashboardBuilder({
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  Creating Dashboards…
+                  {isEditMode ? "Saving Dashboards…" : "Creating Dashboards…"}
                 </>
               ) : (
                 <>
                   <ShieldCheck className="w-4 h-4" />
-                  Enable RBAC &amp; Create Dashboards
+                  {isEditMode
+                    ? "Save RBAC & Dashboards"
+                    : "Enable RBAC & Create Dashboards"}
                 </>
               )}
             </Button>

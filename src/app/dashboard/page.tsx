@@ -21,10 +21,12 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Layers,
+  Pencil,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { authClient } from "@/src/components/landing/auth";
 import { getDashboardStats } from "@/src/actions/db";
+import { getSidebarCustomDashboardsAction } from "@/src/actions/customDashboards";
 import Link from "next/link";
 import { Button } from "@/src/components/ui/button";
 import { ActionTooltip } from "@/src/components/ui/info-tip";
@@ -48,6 +50,7 @@ export default function DashboardOverview() {
   const [lastConnId, setLastConnId] = useState<string>("");
   const [connReady, setConnReady] = useState(false);
   const [activeTab, setActiveTab] = useState<"dashboard" | "overview">("dashboard");
+  const [hasCustomDashboards, setHasCustomDashboards] = useState(false);
 
   useEffect(() => {
     try {
@@ -104,6 +107,22 @@ export default function DashboardOverview() {
     }
     loadStats();
   }, [session, authLoading]);
+
+  useEffect(() => {
+    if (!lastConnId) return;
+    let cancelled = false;
+    const checkCustom = () => {
+      getSidebarCustomDashboardsAction(lastConnId).then((res) => {
+        if (!cancelled) setHasCustomDashboards(Boolean(res.hasCustomDashboards));
+      });
+    };
+    checkCustom();
+    window.addEventListener("datalens:custom-dashboards-updated", checkCustom);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("datalens:custom-dashboards-updated", checkCustom);
+    };
+  }, [lastConnId]);
 
   const handleSelectSource = (newConnId: string) => {
     if (!newConnId) return;
@@ -272,14 +291,29 @@ export default function DashboardOverview() {
           )}
 
           {(activeConnection?.isOwner ?? true) && (
-            <ActionTooltip label="Group tables into custom dashboards (Labs, Inventory, Stock, etc.) with RBAC access">
+            <ActionTooltip
+              label={
+                hasCustomDashboards
+                  ? "Edit your custom dashboard groups, tables, and RBAC members"
+                  : "Group tables into custom dashboards (Labs, Inventory, Stock, etc.) with RBAC access"
+              }
+            >
               <Link
                 href={`/dashboard/custom?connectionId=${encodeURIComponent(lastConnId || DEMO_ID)}`}
                 className="shrink-0"
               >
                 <Button variant="outline" size="sm" className="gap-1.5 rounded-full h-9 px-4 border-primary/35 hover:border-primary/60 hover:bg-primary/10">
-                  <LayoutGrid className="w-3.5 h-3.5 text-primary" />
-                  Create Custom Dashboard
+                  {hasCustomDashboards ? (
+                    <>
+                      <Pencil className="w-3.5 h-3.5 text-primary" />
+                      Edit Custom Dashboard
+                    </>
+                  ) : (
+                    <>
+                      <LayoutGrid className="w-3.5 h-3.5 text-primary" />
+                      Create Custom Dashboard
+                    </>
+                  )}
                 </Button>
               </Link>
             </ActionTooltip>
